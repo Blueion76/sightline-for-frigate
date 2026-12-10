@@ -5,7 +5,7 @@
  * stable so existing card behavior and tests remain unchanged.
  */
 import { DAY, ICONS, CAM_COLORS } from '../../constants.js';
-import { cap, timelineGlyph, camDisplayName } from '../../helpers.js';
+import { cap, timelineGlyph, camDisplayName, escapeHtml } from '../../helpers.js';
 
 export const timelineViewMethods = {
 _renderAll() {
@@ -33,9 +33,9 @@ _renderLegend() {
     if(this._config?.timeline?.show_legend===false){el.innerHTML='';el.style.display='none';return;}
     el.style.display='';
     const labels=[...new Set(this._timelineEvents().map(ev=>(ev._tl||this._timelineLabelInfo(ev)).key))].sort();
-    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${this._filterDisplayName('label',l)}</span>`).join('');
+    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${escapeHtml(this._filterDisplayName('label',l))}</span>`).join('');
     if (this._eventsMode==='all') {
-      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${cap(camDisplayName(c))} rec</span>`; });
+      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`; });
     } else {
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;
     }
@@ -190,7 +190,7 @@ _renderTimeline(forceFull=false) {
       const aria=group.totalDetections>1
         ? `${labelText} detection cluster at ${this._timelineTime(markerTs)} (${group.totalDetections} detections)`
         : `${info.display} at ${this._timelineTime(markerTs)}`;
-      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${ev.id}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${aria}"><span class="t-duration" style="height:${durationPx}px"></span><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
+      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${escapeHtml(ev.id)}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${escapeHtml(aria)}"><span class="t-duration" style="height:${durationPx}px"></span><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
     });
 
     // Promote a sparse set of representative detection moments into thumbnail
@@ -224,15 +224,15 @@ _renderTimeline(forceFull=false) {
 
     chosen.forEach(({group,cluster,ev,y,ts})=>{
       const info=ev._tl||this._timelineLabelInfo(ev);
-      const dur=this._dur(ev), label=info.display;
-      const sub=info.sub?`<span class="t-sub">${info.sub}</span>`:'';
+      const dur=this._dur(ev), label=escapeHtml(info.display);
+      const sub=info.sub?`<span class="t-sub">${escapeHtml(info.sub)}</span>`:'';
       const count=group.totalDetections>1?`<span class="t-count">${group.totalDetections} detections</span>`:'';
-      const thumbUrl=this._timelineThumb(ev);
+      const thumbUrl=escapeHtml(this._timelineThumb(ev));
       const thumb=(ev.has_snapshot||ev.has_clip||ev.thumbnail)
         ? `<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="eager" decoding="async" alt="${label}"><div class="t-ph thumb-fallback" style="display:none">${timelineGlyph(info.key)}</div>`
         : `<div class="t-ph thumb-fallback">${timelineGlyph(info.key)}</div>`;
       const cardTop=y-cardH/2;
-      html+=`<button type="button" class="t-preview" data-event-id="${ev.id}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
+      html+=`<button type="button" class="t-preview" data-event-id="${escapeHtml(ev.id)}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
         <div class="t-preview-thumb">${thumb}
           <span class="t-badge"><span class="t-badge-glyph">${timelineGlyph(info.key)}</span>${label}</span>
           ${sub}

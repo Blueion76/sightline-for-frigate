@@ -5,6 +5,7 @@
  * stable so existing card behavior and tests remain unchanged.
  */
 import { ICONS } from '../../constants.js';
+import { escapeHtml } from '../../helpers.js';
 
 export const mediaFilterMethods = {
 _mediaFilterActive() {
@@ -205,7 +206,7 @@ _renderMediaFilter(force=false) {
     }
     this._mediaPickerPendingFilterRender=false;
     const wasOpen=p.classList.contains('open');
-    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${key}" data-mv="${val}">${label}</button>`;
+    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${escapeHtml(key)}" data-mv="${escapeHtml(val)}">${escapeHtml(label)}</button>`;
     const today=new Date();
     const todayStr=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
     const dateValue=f.date==='all'?'':f.date;

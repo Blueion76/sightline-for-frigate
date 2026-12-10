@@ -22,7 +22,7 @@ _render() {
             <option value="">— select camera —</option>
             ${opts(c.entity||'')}
           </select>
-          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${c.name||''}">
+          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${esc(c.name)}">
           ${cams.length > 1 ? `<button class="xb" data-remove-cam="${i}" title="Remove">✕</button>` : ''}
         </div>
         <div class="cam-advanced">

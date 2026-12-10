@@ -5,7 +5,7 @@
  * focused on semantic markup and lifecycle wiring.
  */
 import { VERSION, CARD_TAG, DAY, DEFAULT_ROTATE_S, ICONS, LABEL_COLORS, PALETTE, TIMELINE_GLYPHS, CAM_COLORS } from '../constants.js';
-import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName } from '../helpers.js';
+import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName, escapeHtml } from '../helpers.js';
 import { SHELL_STYLES } from '../styles/shell.js';
 
 /** Render the stable card shell and wire top-level DOM interactions. */
@@ -71,7 +71,7 @@ _renderShell() {
       if (card) {
         const msg = document.createElement('div');
         msg.className = 'config-error';
-        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + this._configError + '</span>';
+        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + escapeHtml(this._configError) + '</span>';
         card.prepend(msg);
       }
     }
