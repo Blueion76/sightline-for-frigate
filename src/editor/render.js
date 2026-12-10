@@ -182,6 +182,9 @@ _render() {
           <label class="chk-lbl">
             <input type="checkbox" id="stream_resizable" ${this._config?.stream_resizable?'checked':''}> Let me drag-resize the live view
           </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
+          </label>
         </div>
 
         <div style="margin-top:10px">

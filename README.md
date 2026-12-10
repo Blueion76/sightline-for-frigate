@@ -398,6 +398,7 @@ If `bg_color` is set, that color becomes the tint for the translucent card surfa
 | `aspect_ratio` | `auto` | Automatic, preset, or custom `W:H` player ratio. |
 | `stream_height` | unset | Explicit player height in `vh`; overrides aspect-ratio height. |
 | `stream_resizable` | `false` | Allow drag-resizing of the live view. |
+| `live_zoom` | `true` | Zoom the single-camera live view: pinch or double-tap on touch screens, trackpad pinch or Ctrl+scroll on desktop, drag to pan while zoomed. Tap the `N× ✕` pill to reset. |
 | `theme` | `dark` | `dark`, `light`, or `auto`. |
 | `accent_color` | unset | Custom accent color. |
 | `bg_color` | unset | Custom card/glass tint. |

@@ -24,6 +24,7 @@ export const BUNDLE_MODULES = [
   'src/card/live/webrtc.js',
   'src/card/live/fullscreen.js',
   'src/card/live/view.js',
+  'src/card/live/zoom.js',
   'src/card/live.js',
 
   // Two-way audio / microphone lifecycle.

@@ -125,6 +125,7 @@ _renderShell() {
       this.shadowRoot.addEventListener('load', e=>this._handleMediaImageLoad(e), true);
     }
     this._setupStreamResize();
+    this._setupLiveZoom();
     this._wireScrub(); this._wireScroll(); this._applyBrowse();
     if (multiCam) this._renderCamSwitcher();
     this._applyCardStyle();
