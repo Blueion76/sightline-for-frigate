@@ -77,6 +77,7 @@ setConfig(config) {
       aspect_ratio: aspectValid ? rawAspect : 'auto',
       stream_resizable: config.stream_resizable === true,
       live_zoom: config.live_zoom !== false,
+      live_fill_width: config.live_fill_width !== false,
       theme: ['light','dark','auto'].includes(config.theme) ? config.theme : 'dark',
       accent_color: config.accent_color || null,
       bg_color: config.bg_color || null,

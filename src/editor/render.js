@@ -185,6 +185,9 @@ _render() {
           <label class="chk-lbl">
             <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
           </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_fill_width" ${this._config?.live_fill_width!==false?'checked':''}> Fill the full width with the live video (makes the card taller instead of showing side bars)
+          </label>
         </div>
 
         <div style="margin-top:10px">

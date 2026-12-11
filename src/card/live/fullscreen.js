@@ -14,6 +14,7 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       return;
     }
     this._watchAutoAspectMedia(vid);
+    this._applyLiveFit?.();
     if(vid._frigateLiveFsCleanup) return;
 
     const wrap=this.shadowRoot?.querySelector('#eng-wrap');

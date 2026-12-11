@@ -126,6 +126,7 @@ _renderShell() {
     }
     this._setupStreamResize();
     this._setupLiveZoom();
+    this._setupLiveFit();
     this._wireScrub(); this._wireScroll(); this._applyBrowse();
     if (multiCam) this._renderCamSwitcher();
     this._applyCardStyle();

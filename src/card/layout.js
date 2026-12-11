@@ -99,7 +99,9 @@ _applyCardStyle() {
     const wrap = this.shadowRoot.querySelector('#eng-wrap');
     const editorPreview = card.classList.contains('editor-preview') || this._isEditorPreview();
     if (wrap) {
-      wrap.style.setProperty('min-height','0','important');
+      // live/fit.js may raise the minimum so the picture spans the full width
+      // without cropping; keep that value instead of resetting it to 0.
+      wrap.style.setProperty('min-height', this._liveFitMinHeightCss?.() || '0', 'important');
       if (explicitHeight) {
         // The visual editor must remain usable, so show the requested height but
         // cap only the editor representation. Production/dashboard playback uses

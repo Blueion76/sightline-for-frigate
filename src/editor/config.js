@@ -52,6 +52,7 @@ _u() {
     c.stream_type = this.querySelector('input[name="stream_type"]:checked')?.value === 'hls' ? 'hls' : 'webrtc';
     c.stream_resizable = this.querySelector('#stream_resizable')?.checked === true;
     c.live_zoom = this.querySelector('#live_zoom')?.checked !== false;
+    c.live_fill_width = this.querySelector('#live_fill_width')?.checked !== false;
     const arPreset = this.querySelector('#aspect_ratio_preset')?.value || 'auto';
     if (arPreset === 'custom') {
       const custom = this.querySelector('#aspect_ratio_custom')?.value?.trim();
