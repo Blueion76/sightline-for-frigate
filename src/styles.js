@@ -161,6 +161,18 @@ export const STYLES = `
      this card's dedicated iOS fullscreen buttons entirely. */
   #engine>video::-webkit-media-controls-fullscreen-button{display:none!important;}
   #engine{position:absolute;inset:0;}
+  /* live pinch zoom (live/zoom.js): one-finger drags still scroll the page at
+     1x; the browser's own pinch-zoom is handed to the card instead. */
+  #eng-wrap{touch-action:pan-x pan-y;}
+  #eng-wrap.live-zoomed{touch-action:none;cursor:grab;}
+  #eng-wrap.live-zoomed.live-zoom-dragging{cursor:grabbing;}
+  #eng-wrap .live-zoom-reset{position:absolute;z-index:18;top:8px;left:8px;display:inline-flex;align-items:center;gap:6px;
+    height:28px;padding:0 10px;border:0;border-radius:14px;background:rgba(28,28,30,.72);color:#fff;
+    font:600 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);}
+  #eng-wrap .live-zoom-reset b{font-weight:400;opacity:.8;}
+  #eng-wrap .live-zoom-reset[hidden],
+  #eng-wrap #engine[style*="display: none"] ~ .live-zoom-reset{display:none;}
   #engine ha-camera-stream,#engine ha-hls-player{width:100%;height:100%;display:block;}
   .viewer{position:absolute;inset:0;background:#000;display:flex;align-items:center;justify-content:center;z-index:var(--z-controls);}
   .viewer video,.viewer img.snap{width:100%;height:100%;object-fit:contain;background:#000;}

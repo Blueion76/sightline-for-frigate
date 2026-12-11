@@ -22,7 +22,7 @@ _render() {
             <option value="">— select camera —</option>
             ${opts(c.entity||'')}
           </select>
-          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${c.name||''}">
+          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${esc(c.name)}">
           ${cams.length > 1 ? `<button class="xb" data-remove-cam="${i}" title="Remove">✕</button>` : ''}
         </div>
         <div class="cam-advanced">
@@ -181,6 +181,12 @@ _render() {
         <div style="margin-top:10px">
           <label class="chk-lbl">
             <input type="checkbox" id="stream_resizable" ${this._config?.stream_resizable?'checked':''}> Let me drag-resize the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_fill_width" ${this._config?.live_fill_width!==false?'checked':''}> Fill the full width with the live video (makes the card taller instead of showing side bars)
           </label>
         </div>
 

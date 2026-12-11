@@ -2,29 +2,29 @@
  * Event/review list presentation and camera switcher rendering.
  */
 import { VERSION, CARD_TAG, DAY, DEFAULT_ROTATE_S, ICONS, LABEL_COLORS, PALETTE, TIMELINE_GLYPHS, CAM_COLORS } from '../constants.js';
-import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName } from '../helpers.js';
+import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName, escapeHtml } from '../helpers.js';
 import { STYLES } from '../styles.js';
 
 // Prototype methods grouped by responsibility.
 export const listMethods = {
-_favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${ev.id}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${ev.id}">${ICONS.starO}</button>`; },
+_favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${escapeHtml(ev.id)}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${escapeHtml(ev.id)}">${ICONS.starO}</button>`; },
 
 _eventCardHTML(ev,expanded,compact=false) {
     const col=labelColor(ev.label); const score=ev.top_score!=null?Math.round(ev.top_score*100)+'%':'';
-    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?eventZones[0]:''; const subl=ev.sub_label?`<span class="subl">${ev.sub_label}</span>`:'';
-    const desc=expanded&&ev.data?.description?`<div class="desc">${ev.data.description}</div>`:'';
-    const thumbUrl=this._mediaForEvent(ev,'thumbnail.jpg');
+    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?escapeHtml(eventZones[0]):''; const subl=ev.sub_label?`<span class="subl">${escapeHtml(ev.sub_label)}</span>`:'';
+    const desc=expanded&&ev.data?.description?`<div class="desc">${escapeHtml(ev.data.description)}</div>`:'';
+    const thumbUrl=escapeHtml(this._mediaForEvent(ev,'thumbnail.jpg'));
     const thumb=ev.has_snapshot||ev.has_clip?`<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`:`<div class="tph thumb-fallback">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`;
     const badge=ev.has_clip?'<span class="bc">clip</span>':(ev.has_snapshot?'<span class="bs">snap</span>':'');
-    const dlClip=ev.has_clip?`<button class="ico" data-dl="${ev.id}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
-    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${ev.id}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
+    const dlClip=ev.has_clip?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
+    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
     // show camera name in multi-cam all-events mode
-    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${(ev.camera||'').replace(/_/g,' ')}</span>`:'';
+    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${escapeHtml((ev.camera||'').replace(/_/g,' '))}</span>`:'';
     // compact: wrap everything in a tighter layout, actions horizontal
-    return `<div class="ec${compact?' compact':''}" data-ev="${ev.id}">
+    return `<div class="ec${compact?' compact':''}" data-ev="${escapeHtml(ev.id)}">
       <div class="et">${thumb}<div class="ed">${this._dur(ev)}s</div></div>
       <div class="ei">
-        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${cap(ev.label)}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
+        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${escapeHtml(cap(ev.label))}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
         <div class="em"><span>${ICONS.clock}${this._time(ev.start_time)}</span>${zone?`<span>${ICONS.pin}${zone}</span>`:''}</div>
         ${desc}
       </div>
@@ -85,11 +85,11 @@ _renderReviews(list) {
     list.innerHTML=head+revs.map(r=>{
       const sev=r.severity==='alert'?'alert':'detection';
       const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', ');
-      const title=r.data?.metadata?.title||objs||cap(r.severity);
+      const title=escapeHtml(r.data?.metadata?.title||objs||cap(r.severity));
       const firstDet=(r.data?.detections&&r.data.detections[0])||'';
       const reviewed=r.has_been_reviewed;
-      const reviewThumbUrl=firstDet?this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg'):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
-      return`<div class="rev ${sev}" data-review-id="${r.id}" ${firstDet?`data-review-open="${firstDet}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`;
+      const reviewThumbUrl=firstDet?escapeHtml(this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg')):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
+      return`<div class="rev ${sev}" data-review-id="${escapeHtml(r.id)}" ${firstDet?`data-review-open="${escapeHtml(firstDet)}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`;
     }).join('');
   }
 };

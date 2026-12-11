@@ -1,6 +1,6 @@
 /** Multiview timeline legend, preview geometry, and download-range UI. */
 import { CAM_COLORS } from '../../constants.js';
-import { cap, camDisplayName, timelineGlyph } from '../../helpers.js';
+import { cap, camDisplayName, timelineGlyph, escapeHtml } from '../../helpers.js';
 import { browserMethods } from '../browser.js';
 import { downloadMethods } from '../download.js';
 import { timelineRenderMethods } from '../timeline-render.js';
@@ -19,12 +19,12 @@ export const multiviewTimelineMethods = {
       const active=current!=='all'&&label===current;
       const display=this._filterDisplayName('label',label);
       const activeStyle=active?'background:var(--c-acc-bg)!important;border-color:var(--c-acc-bdr)!important;color:var(--c-acc-text)!important;':'';
-      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${label}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${display}</button>`;
+      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${escapeHtml(label)}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${escapeHtml(display)}</button>`;
     }).join('');
     if(this._eventsMode==='all'){
       this._config.cameras.forEach((c,i)=>{
         const color=CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')');
-        html+=`<span class="lg"><i style="background:${color}"></i>${cap(camDisplayName(c))} rec</span>`;
+        html+=`<span class="lg"><i style="background:${color}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`;
       });
     }else{
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;

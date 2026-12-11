@@ -1,9 +1,9 @@
-// Sightline for Frigate v1.1.6
+// Sightline for Frigate v1.2.0
 // Generated from src/ by scripts/build.mjs. Do not edit dist directly.
 
 // ── src/constants.js ──
 // Shared constants and icon definitions.
-const VERSION = '1.1.6';
+const VERSION = '1.2.0';
 
 const CARD_TAG = 'sightline-card';
 
@@ -71,6 +71,14 @@ const CAM_COLORS = ['rgba(10,132,255,.5)','rgba(255,159,10,.5)','rgba(48,209,88,
 // ── src/helpers.js ──
 /** Shared stateless helpers used by card, timeline and camera modules. */
 // Shared stateless helpers used across card modules.
+
+// Escape a value for interpolation into HTML text or a double-quoted attribute.
+// Every value that originates from Frigate (labels, sub_labels, face names,
+// zones, review titles, event/camera ids) or from card config must pass through
+// this before it is placed into an innerHTML template string.
+const HTML_ESCAPES = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]); }
+
 function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
 function parseWs(r) { if (typeof r === 'string') { try { return JSON.parse(r); } catch(_) { return []; } } return r; }
@@ -269,6 +277,18 @@ const STYLES = `
      this card's dedicated iOS fullscreen buttons entirely. */
   #engine>video::-webkit-media-controls-fullscreen-button{display:none!important;}
   #engine{position:absolute;inset:0;}
+  /* live pinch zoom (live/zoom.js): one-finger drags still scroll the page at
+     1x; the browser's own pinch-zoom is handed to the card instead. */
+  #eng-wrap{touch-action:pan-x pan-y;}
+  #eng-wrap.live-zoomed{touch-action:none;cursor:grab;}
+  #eng-wrap.live-zoomed.live-zoom-dragging{cursor:grabbing;}
+  #eng-wrap .live-zoom-reset{position:absolute;z-index:18;top:8px;left:8px;display:inline-flex;align-items:center;gap:6px;
+    height:28px;padding:0 10px;border:0;border-radius:14px;background:rgba(28,28,30,.72);color:#fff;
+    font:600 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);}
+  #eng-wrap .live-zoom-reset b{font-weight:400;opacity:.8;}
+  #eng-wrap .live-zoom-reset[hidden],
+  #eng-wrap #engine[style*="display: none"] ~ .live-zoom-reset{display:none;}
   #engine ha-camera-stream,#engine ha-hls-player{width:100%;height:100%;display:block;}
   .viewer{position:absolute;inset:0;background:#000;display:flex;align-items:center;justify-content:center;z-index:var(--z-controls);}
   .viewer video,.viewer img.snap{width:100%;height:100%;object-fit:contain;background:#000;}
@@ -3671,6 +3691,16 @@ function initializeCardState(card) {
   card._liveFsMirror = null;
   card._liveFsRecoverySeq = 0;
   card._livePseudoFullscreen = false;
+
+  // Live view pinch zoom (fractions of the player box; see live/zoom.js).
+  card._liveZoom = { scale: 1, tx: 0, ty: 0 };
+  card._liveZoomGesture = null;
+  card._liveZoomSuppressClick = false;
+  card._liveZoomEntity = null;
+
+  // Live fill-width sizing (see live/fit.js).
+  card._liveFitMinPx = 0;
+  card._liveFitFsBound = false;
   card._rtcDebug = { answer: '', candidates: [], tracks: [], errors: [] };
 
   // Two-way audio / microphone state.
@@ -3768,6 +3798,8 @@ setConfig(config) {
       stream_type: config.stream_type === 'hls' ? 'hls' : 'webrtc',
       aspect_ratio: aspectValid ? rawAspect : 'auto',
       stream_resizable: config.stream_resizable === true,
+      live_zoom: config.live_zoom !== false,
+      live_fill_width: config.live_fill_width !== false,
       theme: ['light','dark','auto'].includes(config.theme) ? config.theme : 'dark',
       accent_color: config.accent_color || null,
       bg_color: config.bg_color || null,
@@ -4033,6 +4065,9 @@ _unmountEngine() {
 async _mountEngine() {
     const slot = this.shadowRoot.querySelector('#engine'); if (!slot) return;
     const entity = this._activeCam?.entity; if (!entity) return;
+    // A different camera starts unzoomed; remounting the same camera (Talk,
+    // returning from playback, iOS fullscreen recovery) keeps the framing.
+    if (this._liveZoomEntity !== entity) { this._liveZoomEntity = entity; this._resetLiveZoom(); }
     slot.innerHTML = '<div class="ph skel-stream"></div>';
     this._engine = null;
 
@@ -4173,7 +4208,22 @@ async _mountGo2RTCVideo(microphoneStream=null) {
     if (!microphoneStream && this._talkSpeaking && this._talkMic) microphoneStream=this._talkMic;
     if (this._go2rtcMountPromise) {
       try { await this._go2rtcMountPromise; } catch (_) {}
-      if (this._go2rtcLive?.pc && (!microphoneStream || this._microphoneTransceiver)) return this._go2rtcLive.video;
+      // Reuse the session we just waited for only when it serves the camera
+      // that is active now. A second _mountEngine() (e.g. _showLive() while
+      // `_engine` is still null during negotiation) has already replaced its
+      // <video> with the loading placeholder, so put the live video back;
+      // returning the detached element left the card on the placeholder forever.
+      const live=this._go2rtcLive;
+      if (live?.pc && live.src===this._talkStreamName() && (!microphoneStream || this._microphoneTransceiver)) {
+        const slot=this.shadowRoot?.querySelector('#engine');
+        if (slot && live.video && live.video.parentNode!==slot) {
+          slot.replaceChildren(live.video);
+          try { const p=live.video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
+        }
+        this._engine=live.video;
+        this._renderStreamCtrl?.();
+        return live.video;
+      }
     }
     const runMount = async () => {
     const slot=this.shadowRoot.querySelector('#engine');
@@ -4235,7 +4285,7 @@ async _mountGo2RTCVideo(microphoneStream=null) {
       throw e;
     }
     ws.binaryType='arraybuffer';
-    this._go2rtcLive={video,pc,ws,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
+    this._go2rtcLive={video,pc,ws,src,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
     video.setAttribute('playsinline','');
     video.setAttribute('webkit-playsinline','');
     // Native AVPlayer fullscreen is unreliable for a video.srcObject WebRTC
@@ -4341,6 +4391,7 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       return;
     }
     this._watchAutoAspectMedia(vid);
+    this._applyLiveFit?.();
     if(vid._frigateLiveFsCleanup) return;
 
     const wrap=this.shadowRoot?.querySelector('#eng-wrap');
@@ -4847,6 +4898,382 @@ _toggleRotate() {
   }
 };
 
+// ── src/card/live/zoom.js ──
+/**
+ * Pinch-to-zoom and pan for the single-camera live view.
+ *
+ * The transform is applied to `#engine`, which hosts whichever live player is
+ * active (go2rtc <video> or <ha-camera-stream>), so the zoom survives player
+ * remounts such as starting Talk. Positions are stored as fractions of the
+ * player size and applied with percentage translations, so resizing the card or
+ * entering fullscreen keeps the same framing without recomputation.
+ *
+ * Gestures:
+ * - touch: two-finger pinch zooms around the fingers; one finger pans while
+ *   zoomed (at 1x it scrolls the page as before); double-tap toggles zoom.
+ * - desktop: trackpad pinch / Ctrl+wheel zooms around the cursor (Safari via
+ *   gesture events); mouse drag pans while zoomed.
+ * - the "N× ✕" pill resets to 1x. Switching camera or opening playback resets.
+ *
+ * Methods are composed onto SightlineCard.prototype.
+ */
+
+const LIVE_ZOOM_MIN = 1;
+const LIVE_ZOOM_MAX = 6;
+const LIVE_ZOOM_DOUBLE_TAP = 2.5;
+const LIVE_ZOOM_TAP_MS = 300;
+const LIVE_ZOOM_TAP_SLOP = 0.03; // fraction of the player size
+const LIVE_ZOOM_CLICK_GUARD_MS = 400;
+const LIVE_ZOOM_IGNORE = '#viewer, .stream-resize-grip, .live-fs-exit, .status-overlay, .live-zoom-reset, button';
+
+/**
+ * Keep the zoomed content covering the whole player: with transform-origin at
+ * the top-left, translation (as a fraction of the player) must lie in [1-s, 0].
+ */
+function liveZoomClamp(view) {
+  const scale = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, Number(view?.scale) || 1));
+  if (scale <= 1.01) return { scale: 1, tx: 0, ty: 0 };
+  const lo = 1 - scale;
+  const clamp = (v) => Math.max(lo, Math.min(0, Number.isFinite(v) ? v : 0));
+  return { scale, tx: clamp(view.tx), ty: clamp(view.ty) };
+}
+
+/**
+ * Zoom `view` to `nextScale`, keeping the content point that was under
+ * `anchor` (player fractions, before the change) under `target` afterwards.
+ * With target === anchor this is a plain zoom-about-a-point.
+ */
+function liveZoomAround(view, nextScale, anchor, target = anchor) {
+  const s0 = view.scale || 1;
+  const px = (anchor.x - view.tx) / s0;
+  const py = (anchor.y - view.ty) / s0;
+  const scale = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, nextScale));
+  return liveZoomClamp({ scale, tx: target.x - px * scale, ty: target.y - py * scale });
+}
+
+const liveZoomMethods = {
+_liveZoomEnabled() {
+    return this._config?.live_zoom !== false;
+  },
+
+_liveZoomState() {
+    if (!this._liveZoom) this._liveZoom = { scale: 1, tx: 0, ty: 0 };
+    return this._liveZoom;
+  },
+
+_applyLiveZoom(view) {
+    const next = liveZoomClamp(view);
+    this._liveZoom = next;
+    const root = this.shadowRoot;
+    const engine = root?.querySelector('#engine');
+    const zoomed = next.scale > 1;
+    const transform = zoomed
+      ? `translate(${(next.tx * 100).toFixed(4)}%, ${(next.ty * 100).toFixed(4)}%) scale(${next.scale.toFixed(4)})`
+      : '';
+    for (const el of [engine, this._liveFsMirror]) {
+      if (!el) continue;
+      el.style.transformOrigin = zoomed ? '0 0' : '';
+      el.style.transform = transform;
+    }
+    const wrap = root?.querySelector('#eng-wrap');
+    if (wrap) wrap.classList.toggle('live-zoomed', zoomed);
+    const pill = root?.querySelector('#live-zoom-reset');
+    if (pill) {
+      pill.hidden = !zoomed;
+      const label = pill.querySelector('span');
+      if (label) label.textContent = `${next.scale.toFixed(1)}×`;
+    }
+  },
+
+_resetLiveZoom() {
+    this._liveZoomGesture = null;
+    this._applyLiveZoom({ scale: 1, tx: 0, ty: 0 });
+  },
+
+/** Client coordinates → fractions of the player box. */
+_liveZoomPoint(wrap, clientX, clientY) {
+    const r = wrap.getBoundingClientRect();
+    return {
+      x: r.width ? (clientX - r.left) / r.width : 0,
+      y: r.height ? (clientY - r.top) / r.height : 0,
+    };
+  },
+
+_liveZoomTargetOk(wrap, target) {
+    if (!this._liveZoomEnabled() || !wrap) return false;
+    if (target?.closest?.(LIVE_ZOOM_IGNORE)) return false;
+    const engine = wrap.querySelector('#engine');
+    return !!engine && engine.style.display !== 'none';
+  },
+
+_setupLiveZoom() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap || wrap._liveZoomWired) return;
+    wrap._liveZoomWired = true;
+
+    if (!wrap.querySelector('#live-zoom-reset')) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'live-zoom-reset';
+      pill.className = 'live-zoom-reset';
+      pill.hidden = true;
+      pill.title = 'Reset zoom';
+      pill.setAttribute('aria-label', 'Reset zoom');
+      pill.innerHTML = '<span>1.0×</span><b aria-hidden="true">✕</b>';
+      pill.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this._resetLiveZoom(); });
+      wrap.appendChild(pill);
+    }
+
+    // A pan/pinch must not also count as a click on the video (which can
+    // pause a live stream in some browsers) or on card controls.
+    // The window is short so a gesture that produced no click cannot swallow a
+    // later, deliberate tap (for example on the reset pill).
+    wrap.addEventListener('click', (e) => {
+      const until = this._liveZoomSuppressClick;
+      this._liveZoomSuppressClick = false;
+      if (!until || Date.now() > until || e.target?.closest?.('.live-zoom-reset')) return;
+      e.preventDefault(); e.stopPropagation();
+    }, true);
+    const suppressClick = () => { this._liveZoomSuppressClick = Date.now() + LIVE_ZOOM_CLICK_GUARD_MS; };
+
+    const pt = (t) => this._liveZoomPoint(wrap, t.clientX, t.clientY);
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const dist = (a, b) => {
+      const r = wrap.getBoundingClientRect();
+      return Math.hypot((a.x - b.x) * r.width, (a.y - b.y) * r.height);
+    };
+
+    // ── touch ──────────────────────────────────────────────────────────────
+    let lastTap = null;
+    const beginTouch = (e) => {
+      const touches = [...e.touches];
+      const view = { ...this._liveZoomState() };
+      if (touches.length >= 2) {
+        const a = pt(touches[0]), b = pt(touches[1]);
+        this._liveZoomGesture = { kind: 'pinch', view, d0: dist(a, b) || 1, m0: mid(a, b), moved: true };
+        suppressClick();
+      } else if (touches.length === 1) {
+        const p = pt(touches[0]);
+        this._liveZoomGesture = { kind: 'pan', view, p0: p, moved: false, t0: Date.now() };
+      }
+    };
+
+    wrap.addEventListener('touchstart', (e) => {
+      if (!this._liveZoomTargetOk(wrap, e.target)) { this._liveZoomGesture = null; return; }
+      beginTouch(e);
+      if (e.touches.length >= 2) e.preventDefault();
+    }, { passive: false });
+
+    wrap.addEventListener('touchmove', (e) => {
+      const g = this._liveZoomGesture;
+      if (!g) return;
+      const touches = [...e.touches];
+      if (g.kind === 'pinch' && touches.length >= 2) {
+        e.preventDefault();
+        const a = pt(touches[0]), b = pt(touches[1]);
+        const scale = g.view.scale * (dist(a, b) / g.d0);
+        this._applyLiveZoom(liveZoomAround(g.view, scale, g.m0, mid(a, b)));
+      } else if (g.kind === 'pan' && touches.length === 1) {
+        const p = pt(touches[0]);
+        const dx = p.x - g.p0.x, dy = p.y - g.p0.y;
+        if (Math.hypot(dx, dy) > LIVE_ZOOM_TAP_SLOP) g.moved = true;
+        // At 1x a one-finger drag keeps scrolling the dashboard.
+        if (g.view.scale <= 1) return;
+        e.preventDefault();
+        if (g.moved) suppressClick();
+        this._applyLiveZoom({ scale: g.view.scale, tx: g.view.tx + dx, ty: g.view.ty + dy });
+      }
+    }, { passive: false });
+
+    const endTouch = (e) => {
+      const g = this._liveZoomGesture;
+      if (!g) return;
+      if (e.touches.length > 0) { beginTouch(e); return; } // pinch → pan hand-off
+      this._liveZoomGesture = null;
+      if (e.type !== 'touchend' || g.kind !== 'pan' || g.moved || Date.now() - g.t0 > LIVE_ZOOM_TAP_MS) {
+        lastTap = null;
+        return;
+      }
+      const now = Date.now();
+      if (lastTap && now - lastTap.at < LIVE_ZOOM_TAP_MS
+          && Math.hypot(g.p0.x - lastTap.p.x, g.p0.y - lastTap.p.y) < LIVE_ZOOM_TAP_SLOP * 3) {
+        lastTap = null;
+        e.preventDefault();
+        suppressClick();
+        const view = this._liveZoomState();
+        this._applyLiveZoom(view.scale > 1
+          ? { scale: 1, tx: 0, ty: 0 }
+          : liveZoomAround(view, LIVE_ZOOM_DOUBLE_TAP, g.p0));
+      } else {
+        lastTap = { at: now, p: g.p0 };
+      }
+    };
+    wrap.addEventListener('touchend', endTouch, { passive: false });
+    wrap.addEventListener('touchcancel', endTouch, { passive: false });
+
+    // ── desktop: trackpad pinch / Ctrl+wheel ───────────────────────────────
+    wrap.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey || !this._liveZoomTargetOk(wrap, e.target)) return;
+      e.preventDefault();
+      const view = this._liveZoomState();
+      const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+      const factor = Math.exp(-e.deltaY * unit * 0.01);
+      const p = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+      this._applyLiveZoom(liveZoomAround(view, view.scale * factor, p));
+    }, { passive: false });
+
+    // Safari (macOS) reports trackpad pinches as non-standard gesture events.
+    // iOS also fires them alongside touches; the touch path owns those.
+    let gestureView = null, gestureAnchor = null;
+    wrap.addEventListener('gesturestart', (e) => {
+      if (this._liveZoomGesture || !this._liveZoomTargetOk(wrap, e.target)) { gestureView = null; return; }
+      e.preventDefault();
+      gestureView = { ...this._liveZoomState() };
+      gestureAnchor = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+    });
+    wrap.addEventListener('gesturechange', (e) => {
+      if (!gestureView || this._liveZoomGesture) return;
+      e.preventDefault();
+      this._applyLiveZoom(liveZoomAround(gestureView, gestureView.scale * (Number(e.scale) || 1), gestureAnchor));
+    });
+    wrap.addEventListener('gestureend', () => { gestureView = null; });
+
+    // ── desktop: drag to pan while zoomed ──────────────────────────────────
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || this._liveZoomState().scale <= 1 || !this._liveZoomTargetOk(wrap, e.target)) return;
+      e.preventDefault();
+      const view = { ...this._liveZoomState() };
+      const p0 = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+      let moved = false;
+      wrap.classList.add('live-zoom-dragging');
+      const move = (ev) => {
+        const p = this._liveZoomPoint(wrap, ev.clientX, ev.clientY);
+        const dx = p.x - p0.x, dy = p.y - p0.y;
+        if (!moved && Math.hypot(dx, dy) > 0.005) moved = true;
+        if (moved) this._applyLiveZoom({ scale: view.scale, tx: view.tx + dx, ty: view.ty + dy });
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+        wrap.classList.remove('live-zoom-dragging');
+        if (moved) suppressClick();
+      };
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+
+    // Re-apply the current zoom to the freshly rendered shell.
+    this._applyLiveZoom(this._liveZoomState());
+  },
+};
+
+// ── src/card/live/fit.js ──
+/**
+ * Fill-width sizing for the single-camera live video.
+ *
+ * The live box is always the full card/column width; its height comes from the
+ * aspect ratio or an explicit stream_height / drag height. When that height is
+ * shorter than the picture at full width (fixed stream_height, drag-resize, an
+ * aspect_ratio that does not match the camera), `object-fit: contain` shrinks
+ * the picture and leaves black bars on the sides. With `live_fill_width`
+ * (default on) the box instead gets a minimum height equal to the picture's
+ * height at full width, so the card grows taller and the whole picture spans
+ * the width. The video is never cropped. A box that is already taller (an
+ * explicit larger stream_height) is left alone.
+ *
+ * Fullscreen and the dashboard editor preview have a fixed box that cannot
+ * grow, so they keep the plain contain fit.
+ *
+ * Methods are composed onto SightlineCard.prototype.
+ */
+
+/**
+ * Minimum box height (px) for the picture to span the full width, or 0 when
+ * the size is unknown. Rounded up so rounding never reintroduces side bars.
+ */
+function liveFitMinHeight(boxW, videoW, videoH) {
+  if (!(boxW > 0 && videoW > 0 && videoH > 0)) return 0;
+  return Math.ceil(boxW * videoH / videoW);
+}
+
+const liveFitMethods = {
+_liveFillWidthEnabled() {
+    return this._config?.live_fill_width !== false;
+  },
+
+_liveFitVideo() {
+    return this._go2rtcLive?.video || this._findVideo?.(this._engine) || null;
+  },
+
+/** The box cannot grow in fullscreen or in the editor's capped preview. */
+_liveFitBoxFixed(wrap) {
+    const root = this.shadowRoot;
+    if (root?.fullscreenElement === wrap) return true;
+    if (typeof document !== 'undefined' && document.fullscreenElement === wrap) return true;
+    if (wrap.classList?.contains('live-pseudo-fullscreen')) return true;
+    const card = root?.querySelector('.card');
+    return !!(card?.classList?.contains('editor-preview') || this._isEditorPreview?.());
+  },
+
+/**
+ * The min-height the live box should currently have ('0' when none). Also used
+ * by _applyCardStyle so its geometry pass does not undo the fill.
+ */
+_liveFitMinHeightCss() {
+    return this._liveFitMinPx > 0 ? `${this._liveFitMinPx}px` : '0';
+  },
+
+/** Recompute the fill for the current live video and box width. */
+_applyLiveFit() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap) return;
+    const video = this._liveFitVideo();
+    if (video) {
+      this._bindLiveFit(video);
+      // Never crop: undo any older cover fit and keep the whole picture visible.
+      if (video.style.objectFit !== 'contain') video.style.objectFit = 'contain';
+    }
+    const minPx = (video && this._liveFillWidthEnabled() && !this._liveFitBoxFixed(wrap))
+      ? liveFitMinHeight(wrap.clientWidth, Number(video.videoWidth), Number(video.videoHeight))
+      : 0;
+    if (minPx === this._liveFitMinPx) return;
+    this._liveFitMinPx = minPx;
+    wrap.style.setProperty('min-height', this._liveFitMinHeightCss(), 'important');
+  },
+
+/** Re-fit whenever the stream's own resolution becomes known or changes. */
+_bindLiveFit(video) {
+    if (!video || video._sightlineLiveFitBound) return;
+    video._sightlineLiveFitBound = true;
+    const update = () => { if (this._liveFitVideo() === video) this._applyLiveFit(); };
+    for (const ev of ['loadedmetadata', 'loadeddata', 'resize']) {
+      try { video.addEventListener(ev, update, { passive: true }); } catch (_) {}
+    }
+  },
+
+/**
+ * Re-fit when the live box changes size (card width, drag-resize, entering or
+ * leaving fullscreen). The min-height depends only on the width, which does
+ * not depend on the height, so this cannot feed back into itself.
+ */
+_setupLiveFit() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap || wrap._liveFitWired) return;
+    wrap._liveFitWired = true;
+    this._liveFitMinPx = -1; // force the first pass to write the new element
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => this._applyLiveFit());
+      ro.observe(wrap);
+      wrap._liveFitObserver = ro;
+    }
+    if (!this._liveFitFsBound) {
+      this._liveFitFsBound = true;
+      if (typeof document !== 'undefined') document.addEventListener('fullscreenchange', () => this._applyLiveFit());
+    }
+    this._applyLiveFit();
+  },
+};
+
 // ── src/card/live.js ──
 /**
  * Public method-group barrel for liveMethods.
@@ -4860,6 +5287,8 @@ const liveMethods = mergeMethodGroups(
   liveWebRtcMethods,
   liveFullscreenMethods,
   liveViewMethods,
+  liveZoomMethods,
+  liveFitMethods,
 );
 
 // ── src/card/talk/controls.js ──
@@ -5795,7 +6224,7 @@ _renderShell() {
       if (card) {
         const msg = document.createElement('div');
         msg.className = 'config-error';
-        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + this._configError + '</span>';
+        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + escapeHtml(this._configError) + '</span>';
         card.prepend(msg);
       }
     }
@@ -5849,6 +6278,8 @@ _renderShell() {
       this.shadowRoot.addEventListener('load', e=>this._handleMediaImageLoad(e), true);
     }
     this._setupStreamResize();
+    this._setupLiveZoom();
+    this._setupLiveFit();
     this._wireScrub(); this._wireScroll(); this._applyBrowse();
     if (multiCam) this._renderCamSwitcher();
     this._applyCardStyle();
@@ -5953,7 +6384,9 @@ _applyCardStyle() {
     const wrap = this.shadowRoot.querySelector('#eng-wrap');
     const editorPreview = card.classList.contains('editor-preview') || this._isEditorPreview();
     if (wrap) {
-      wrap.style.setProperty('min-height','0','important');
+      // live/fit.js may raise the minimum so the picture spans the full width
+      // without cropping; keep that value instead of resetting it to 0.
+      wrap.style.setProperty('min-height', this._liveFitMinHeightCss?.() || '0', 'important');
       if (explicitHeight) {
         // The visual editor must remain usable, so show the requested height but
         // cap only the editor representation. Production/dashboard playback uses
@@ -6223,7 +6656,7 @@ _renderCamSwitcher() {
     el.style.display = '';
 
     const tabs = this._config.cameras.map((c,i) => {
-      const name = cap(camDisplayName(c));
+      const name = escapeHtml(cap(camDisplayName(c)));
       const active = this._viewMode === 'single' && i === this._activeCamIdx;
       const ok = this._hass?.states[c.entity]?.state !== 'unavailable';
       return `<button class="cam-tab ${active?'active':''}" data-camidx="${i}"><span class="cam-dot" style="color:${ok?'var(--c-on)':'var(--c-danger)'}">●</span> ${name}</button>`;
@@ -6550,7 +6983,7 @@ _renderGallery(force=false) {
       content=recs.length ? recs.map(r=>{ const rs=Math.floor(r.start_time), re=Math.floor(r.end_time||Date.now()/1000); const d=Math.max(1,re-rs), mm=Math.floor(d/60), ss=d%60; return `<div class="rec" data-rs="${rs}" data-re="${re}"><div class="ric">${ICONS.recordings}</div><div class="rinf"><div class="rt">${this._time(r.start_time)} – ${this._time(r.end_time||Date.now()/1000)}</div><div class="rsub">${mm?mm+'m ':''}${ss}s${r.events?' · '+r.events+' ev':''}</div></div><div class="rp">▶</div></div>`; }).join('') : this._emptyState(ICONS.recordings,'No recordings match','Try changing the filters');
     } else if(tab==='reviews') {
       const revs=this._filterMediaReviews(this._reviews).sort((a,b)=>b.start_time-a.start_time); title='Reviews'; count=revs.length;
-      content=revs.length ? revs.map(r=>{ const sev=r.severity==='alert'?'alert':'detection'; const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', '); const title=r.data?.metadata?.title||objs||cap(r.severity); const firstDet=(r.data?.detections&&r.data.detections[0])||''; const reviewed=r.has_been_reviewed; const reviewThumbUrl=firstDet?this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg'):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:''; return `<div class="rev ${sev}" data-review-id="${r.id}" ${firstDet?`data-review-open="${firstDet}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`; }).join('') : this._emptyState(ICONS.reviews,'No reviews match','Try changing the filters');
+      content=revs.length ? revs.map(r=>{ const sev=r.severity==='alert'?'alert':'detection'; const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', '); const title=escapeHtml(r.data?.metadata?.title||objs||cap(r.severity)); const firstDet=(r.data?.detections&&r.data.detections[0])||''; const reviewed=r.has_been_reviewed; const reviewThumbUrl=firstDet?escapeHtml(this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg')):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:''; return `<div class="rev ${sev}" data-review-id="${escapeHtml(r.id)}" ${firstDet?`data-review-open="${escapeHtml(firstDet)}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`; }).join('') : this._emptyState(ICONS.reviews,'No reviews match','Try changing the filters');
     } else return;
 
     // IMPORTANT: never replace the filter panel merely because clips/recordings
@@ -6787,7 +7220,7 @@ _renderMediaFilter(force=false) {
     }
     this._mediaPickerPendingFilterRender=false;
     const wasOpen=p.classList.contains('open');
-    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${key}" data-mv="${val}">${label}</button>`;
+    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${escapeHtml(key)}" data-mv="${escapeHtml(val)}">${escapeHtml(label)}</button>`;
     const today=new Date();
     const todayStr=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
     const dateValue=f.date==='all'?'':f.date;
@@ -6850,14 +7283,14 @@ async _openInGridSlot(id) {
     if (!slot) { this._open(id); return; } // fallback to single view
 
     const isSnap = this._tab === 'snapshot' || (!ev.has_clip && ev.has_snapshot);
-    const camName = cap((ev.camera||'').replace(/_/g,' '));
+    const camName = escapeHtml(cap((ev.camera||'').replace(/_/g,' ')));
     const token = ++this._playSeq;
     slot.innerHTML = `<div class="ph skel-stream"></div><div class="grid-label">${camName}</div>`;
     if (isSnap) {
       const url = await this._resolveFrigateMedia(ev, 'snapshot');
       if (this._playSeq !== token) return;
       slot.innerHTML = `
-        <img src="${url}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
+        <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
         <div class="grid-label">${camName}</div>
         <button class="grid-close-btn" data-restore-slot="${camIdx}" title="Back to live">✕</button>
         ${this._isIOSRecordingPlatform()?'':`<button class="grid-fs-btn" data-slot-fs title="Fullscreen">${ICONS.expand}</button>`}`;
@@ -7116,7 +7549,7 @@ async _showSnapshot(ev) {
     const token = ++this._playSeq;
     const url = await this._resolveFrigateMedia(ev, 'snapshot');
     if (this._playSeq !== token) return;
-    v.innerHTML=`<img class="snap" src="${url}">`;
+    v.innerHTML=`<img class="snap" src="${escapeHtml(url)}">`;
   }
 };
 
@@ -8433,9 +8866,9 @@ _renderFilter() {
     const p=this.shadowRoot.querySelector('#filter-panel'); if(!p) return;
     this._normalizeLiveFilterState();
     const lbls=['all',...this._labels()]; const faces=['all',...this._faces()]; const zones=['all',...this._zones()];
-    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${val}">${val==='all'?'All':this._filterDisplayName(kind,val)}</button>`;
+    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${escapeHtml(val)}">${val==='all'?'All':escapeHtml(this._filterDisplayName(kind,val))}</button>`;
     p.innerHTML=`<div class="frow"><span class="frow-l">Label</span>${lbls.map(l=>chip(l,this._filterLabel,'flabel','label')).join('')}</div>
-      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${v}">${v==='all'?'All':this._faceDisplayName(v)}</button>`).join('')}</div>`:''}
+      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${escapeHtml(v)}">${v==='all'?'All':escapeHtml(this._faceDisplayName(v))}</button>`).join('')}</div>`:''}
       <div class="frow"><span class="frow-l">Zone</span>${zones.map(z=>chip(z,this._filterZone,'fzone','zone')).join('')}</div>
       <div class="frow"><span class="frow-l">Show</span>
         <button class="chip ${!this._favOnly?'on':''}" data-favonly="0">All</button>
@@ -10220,9 +10653,9 @@ _renderLegend() {
     if(this._config?.timeline?.show_legend===false){el.innerHTML='';el.style.display='none';return;}
     el.style.display='';
     const labels=[...new Set(this._timelineEvents().map(ev=>(ev._tl||this._timelineLabelInfo(ev)).key))].sort();
-    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${this._filterDisplayName('label',l)}</span>`).join('');
+    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${escapeHtml(this._filterDisplayName('label',l))}</span>`).join('');
     if (this._eventsMode==='all') {
-      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${cap(camDisplayName(c))} rec</span>`; });
+      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`; });
     } else {
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;
     }
@@ -10377,7 +10810,7 @@ _renderTimeline(forceFull=false) {
       const aria=group.totalDetections>1
         ? `${labelText} detection cluster at ${this._timelineTime(markerTs)} (${group.totalDetections} detections)`
         : `${info.display} at ${this._timelineTime(markerTs)}`;
-      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${ev.id}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${aria}"><span class="t-duration" style="height:${durationPx}px"></span><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
+      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${escapeHtml(ev.id)}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${escapeHtml(aria)}"><span class="t-duration" style="height:${durationPx}px"></span><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
     });
 
     // Promote a sparse set of representative detection moments into thumbnail
@@ -10411,15 +10844,15 @@ _renderTimeline(forceFull=false) {
 
     chosen.forEach(({group,cluster,ev,y,ts})=>{
       const info=ev._tl||this._timelineLabelInfo(ev);
-      const dur=this._dur(ev), label=info.display;
-      const sub=info.sub?`<span class="t-sub">${info.sub}</span>`:'';
+      const dur=this._dur(ev), label=escapeHtml(info.display);
+      const sub=info.sub?`<span class="t-sub">${escapeHtml(info.sub)}</span>`:'';
       const count=group.totalDetections>1?`<span class="t-count">${group.totalDetections} detections</span>`:'';
-      const thumbUrl=this._timelineThumb(ev);
+      const thumbUrl=escapeHtml(this._timelineThumb(ev));
       const thumb=(ev.has_snapshot||ev.has_clip||ev.thumbnail)
         ? `<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="eager" decoding="async" alt="${label}"><div class="t-ph thumb-fallback" style="display:none">${timelineGlyph(info.key)}</div>`
         : `<div class="t-ph thumb-fallback">${timelineGlyph(info.key)}</div>`;
       const cardTop=y-cardH/2;
-      html+=`<button type="button" class="t-preview" data-event-id="${ev.id}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
+      html+=`<button type="button" class="t-preview" data-event-id="${escapeHtml(ev.id)}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
         <div class="t-preview-thumb">${thumb}
           <span class="t-badge"><span class="t-badge-glyph">${timelineGlyph(info.key)}</span>${label}</span>
           ${sub}
@@ -10545,24 +10978,24 @@ const timelineRenderMethods = mergeMethodGroups(
  */
 // Prototype methods grouped by responsibility.
 const listMethods = {
-_favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${ev.id}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${ev.id}">${ICONS.starO}</button>`; },
+_favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${escapeHtml(ev.id)}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${escapeHtml(ev.id)}">${ICONS.starO}</button>`; },
 
 _eventCardHTML(ev,expanded,compact=false) {
     const col=labelColor(ev.label); const score=ev.top_score!=null?Math.round(ev.top_score*100)+'%':'';
-    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?eventZones[0]:''; const subl=ev.sub_label?`<span class="subl">${ev.sub_label}</span>`:'';
-    const desc=expanded&&ev.data?.description?`<div class="desc">${ev.data.description}</div>`:'';
-    const thumbUrl=this._mediaForEvent(ev,'thumbnail.jpg');
+    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?escapeHtml(eventZones[0]):''; const subl=ev.sub_label?`<span class="subl">${escapeHtml(ev.sub_label)}</span>`:'';
+    const desc=expanded&&ev.data?.description?`<div class="desc">${escapeHtml(ev.data.description)}</div>`:'';
+    const thumbUrl=escapeHtml(this._mediaForEvent(ev,'thumbnail.jpg'));
     const thumb=ev.has_snapshot||ev.has_clip?`<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`:`<div class="tph thumb-fallback">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`;
     const badge=ev.has_clip?'<span class="bc">clip</span>':(ev.has_snapshot?'<span class="bs">snap</span>':'');
-    const dlClip=ev.has_clip?`<button class="ico" data-dl="${ev.id}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
-    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${ev.id}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
+    const dlClip=ev.has_clip?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
+    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
     // show camera name in multi-cam all-events mode
-    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${(ev.camera||'').replace(/_/g,' ')}</span>`:'';
+    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${escapeHtml((ev.camera||'').replace(/_/g,' '))}</span>`:'';
     // compact: wrap everything in a tighter layout, actions horizontal
-    return `<div class="ec${compact?' compact':''}" data-ev="${ev.id}">
+    return `<div class="ec${compact?' compact':''}" data-ev="${escapeHtml(ev.id)}">
       <div class="et">${thumb}<div class="ed">${this._dur(ev)}s</div></div>
       <div class="ei">
-        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${cap(ev.label)}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
+        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${escapeHtml(cap(ev.label))}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
         <div class="em"><span>${ICONS.clock}${this._time(ev.start_time)}</span>${zone?`<span>${ICONS.pin}${zone}</span>`:''}</div>
         ${desc}
       </div>
@@ -10623,11 +11056,11 @@ _renderReviews(list) {
     list.innerHTML=head+revs.map(r=>{
       const sev=r.severity==='alert'?'alert':'detection';
       const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', ');
-      const title=r.data?.metadata?.title||objs||cap(r.severity);
+      const title=escapeHtml(r.data?.metadata?.title||objs||cap(r.severity));
       const firstDet=(r.data?.detections&&r.data.detections[0])||'';
       const reviewed=r.has_been_reviewed;
-      const reviewThumbUrl=firstDet?this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg'):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
-      return`<div class="rev ${sev}" data-review-id="${r.id}" ${firstDet?`data-review-open="${firstDet}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`;
+      const reviewThumbUrl=firstDet?escapeHtml(this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg')):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
+      return`<div class="rev ${sev}" data-review-id="${escapeHtml(r.id)}" ${firstDet?`data-review-open="${escapeHtml(firstDet)}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`;
     }).join('');
   }
 };
@@ -11046,12 +11479,12 @@ const multiviewTimelineMethods = {
       const active=current!=='all'&&label===current;
       const display=this._filterDisplayName('label',label);
       const activeStyle=active?'background:var(--c-acc-bg)!important;border-color:var(--c-acc-bdr)!important;color:var(--c-acc-text)!important;':'';
-      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${label}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${display}</button>`;
+      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${escapeHtml(label)}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${escapeHtml(display)}</button>`;
     }).join('');
     if(this._eventsMode==='all'){
       this._config.cameras.forEach((c,i)=>{
         const color=CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')');
-        html+=`<span class="lg"><i style="background:${color}"></i>${cap(camDisplayName(c))} rec</span>`;
+        html+=`<span class="lg"><i style="background:${color}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`;
       });
     }else{
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;
@@ -11990,7 +12423,7 @@ _render() {
             <option value="">— select camera —</option>
             ${opts(c.entity||'')}
           </select>
-          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${c.name||''}">
+          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${esc(c.name)}">
           ${cams.length > 1 ? `<button class="xb" data-remove-cam="${i}" title="Remove">✕</button>` : ''}
         </div>
         <div class="cam-advanced">
@@ -12149,6 +12582,12 @@ _render() {
         <div style="margin-top:10px">
           <label class="chk-lbl">
             <input type="checkbox" id="stream_resizable" ${this._config?.stream_resizable?'checked':''}> Let me drag-resize the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_fill_width" ${this._config?.live_fill_width!==false?'checked':''}> Fill the full width with the live video (makes the card taller instead of showing side bars)
           </label>
         </div>
 
@@ -12349,6 +12788,8 @@ _u() {
     // live stream: protocol, resizable, aspect ratio
     c.stream_type = this.querySelector('input[name="stream_type"]:checked')?.value === 'hls' ? 'hls' : 'webrtc';
     c.stream_resizable = this.querySelector('#stream_resizable')?.checked === true;
+    c.live_zoom = this.querySelector('#live_zoom')?.checked !== false;
+    c.live_fill_width = this.querySelector('#live_fill_width')?.checked !== false;
     const arPreset = this.querySelector('#aspect_ratio_preset')?.value || 'auto';
     if (arPreset === 'custom') {
       const custom = this.querySelector('#aspect_ratio_custom')?.value?.trim();

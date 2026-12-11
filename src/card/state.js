@@ -109,6 +109,16 @@ export function initializeCardState(card) {
   card._liveFsMirror = null;
   card._liveFsRecoverySeq = 0;
   card._livePseudoFullscreen = false;
+
+  // Live view pinch zoom (fractions of the player box; see live/zoom.js).
+  card._liveZoom = { scale: 1, tx: 0, ty: 0 };
+  card._liveZoomGesture = null;
+  card._liveZoomSuppressClick = false;
+  card._liveZoomEntity = null;
+
+  // Live fill-width sizing (see live/fit.js).
+  card._liveFitMinPx = 0;
+  card._liveFitFsBound = false;
   card._rtcDebug = { answer: '', candidates: [], tracks: [], errors: [] };
 
   // Two-way audio / microphone state.

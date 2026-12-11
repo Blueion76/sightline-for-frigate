@@ -5,7 +5,7 @@
  * stable so existing card behavior and tests remain unchanged.
  */
 import { ICONS } from '../../constants.js';
-import { cap } from '../../helpers.js';
+import { cap, escapeHtml } from '../../helpers.js';
 
 export const eventPlaybackControllerMethods = {
 _allDisplayEvents() {
@@ -29,14 +29,14 @@ async _openInGridSlot(id) {
     if (!slot) { this._open(id); return; } // fallback to single view
 
     const isSnap = this._tab === 'snapshot' || (!ev.has_clip && ev.has_snapshot);
-    const camName = cap((ev.camera||'').replace(/_/g,' '));
+    const camName = escapeHtml(cap((ev.camera||'').replace(/_/g,' ')));
     const token = ++this._playSeq;
     slot.innerHTML = `<div class="ph skel-stream"></div><div class="grid-label">${camName}</div>`;
     if (isSnap) {
       const url = await this._resolveFrigateMedia(ev, 'snapshot');
       if (this._playSeq !== token) return;
       slot.innerHTML = `
-        <img src="${url}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
+        <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
         <div class="grid-label">${camName}</div>
         <button class="grid-close-btn" data-restore-slot="${camIdx}" title="Back to live">✕</button>
         ${this._isIOSRecordingPlatform()?'':`<button class="grid-fs-btn" data-slot-fs title="Fullscreen">${ICONS.expand}</button>`}`;
@@ -295,6 +295,6 @@ async _showSnapshot(ev) {
     const token = ++this._playSeq;
     const url = await this._resolveFrigateMedia(ev, 'snapshot');
     if (this._playSeq !== token) return;
-    v.innerHTML=`<img class="snap" src="${url}">`;
+    v.innerHTML=`<img class="snap" src="${escapeHtml(url)}">`;
   }
 };
