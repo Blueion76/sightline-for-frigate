@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node scripts/check.mjs",
-    "test": "node tests/smoke.mjs && node tests/multiview.mjs && node tests/timeline-ux.mjs && node tests/media-browser.mjs && node tests/date-time-filter.mjs && node tests/responsive-layout.mjs && node tests/ios-date-selection.mjs && node tests/v115-hardening.mjs && node tests/architecture.mjs && node tests/html-escaping.mjs && node tests/live-zoom.mjs",
+    "test": "node tests/smoke.mjs && node tests/multiview.mjs && node tests/timeline-ux.mjs && node tests/media-browser.mjs && node tests/date-time-filter.mjs && node tests/responsive-layout.mjs && node tests/ios-date-selection.mjs && node tests/v115-hardening.mjs && node tests/architecture.mjs && node tests/html-escaping.mjs && node tests/live-zoom.mjs && node tests/go2rtc-remount.mjs",
     "verify": "npm run build && npm run check && npm test",
     "dev": "node dev/server.mjs",
     "test:browser": "playwright test"

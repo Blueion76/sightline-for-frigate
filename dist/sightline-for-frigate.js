@@ -4203,7 +4203,22 @@ async _mountGo2RTCVideo(microphoneStream=null) {
     if (!microphoneStream && this._talkSpeaking && this._talkMic) microphoneStream=this._talkMic;
     if (this._go2rtcMountPromise) {
       try { await this._go2rtcMountPromise; } catch (_) {}
-      if (this._go2rtcLive?.pc && (!microphoneStream || this._microphoneTransceiver)) return this._go2rtcLive.video;
+      // Reuse the session we just waited for only when it serves the camera
+      // that is active now. A second _mountEngine() (e.g. _showLive() while
+      // `_engine` is still null during negotiation) has already replaced its
+      // <video> with the loading placeholder, so put the live video back;
+      // returning the detached element left the card on the placeholder forever.
+      const live=this._go2rtcLive;
+      if (live?.pc && live.src===this._talkStreamName() && (!microphoneStream || this._microphoneTransceiver)) {
+        const slot=this.shadowRoot?.querySelector('#engine');
+        if (slot && live.video && live.video.parentNode!==slot) {
+          slot.replaceChildren(live.video);
+          try { const p=live.video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
+        }
+        this._engine=live.video;
+        this._renderStreamCtrl?.();
+        return live.video;
+      }
     }
     const runMount = async () => {
     const slot=this.shadowRoot.querySelector('#engine');
@@ -4265,7 +4280,7 @@ async _mountGo2RTCVideo(microphoneStream=null) {
       throw e;
     }
     ws.binaryType='arraybuffer';
-    this._go2rtcLive={video,pc,ws,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
+    this._go2rtcLive={video,pc,ws,src,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
     video.setAttribute('playsinline','');
     video.setAttribute('webkit-playsinline','');
     // Native AVPlayer fullscreen is unreliable for a video.srcObject WebRTC
