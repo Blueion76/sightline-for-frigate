@@ -134,7 +134,7 @@ cameras:
     go2rtc_stream: back_yard
 ```
 
-Set `max_cameras` to change the total camera limit. Multiview is paginated by default: `multiview.page_size` controls how many cameras mount per page (4 by default), and `multiview.pagination` adds Previous/Next controls whenever the camera list spans more than one page. Set `multiview.pagination: false` to mount every configured camera in a single grid.
+Set `max_cameras` to change the total camera limit. Multiview is paginated by default: `multiview.page_size` controls how many cameras mount per page (4 by default), and `multiview.pagination` adds Previous/Next controls and page dots whenever the camera list spans more than one page. Set `multiview.pagination: false` to mount every configured camera in a single grid.
 
 ```yaml
 max_cameras: 12
@@ -447,7 +447,7 @@ Each option under `multiview:` supports:
 | Key | Default | Description |
 | --- | --- | --- |
 | `page_size` | `4` | Maximum number of cameras mounted per Multiview page. Range 1–24. Only cameras on the active page create live players. |
-| `pagination` | `true` | Show Previous/Next controls and mount one page at a time when there are more cameras than `page_size`. Set to `false` to mount every configured camera in a single grid. |
+| `pagination` | `true` | Show Previous/Next controls and page dots, and mount one page at a time when there are more cameras than `page_size`. Set to `false` to mount every configured camera in a single grid. |
 
 ## Complete example
 

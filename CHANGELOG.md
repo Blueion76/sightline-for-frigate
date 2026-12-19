@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Replaced the fixed four-camera cap with `max_cameras` (default 24, range 1–64). Added paginated Multiview: `multiview.page_size` (default 4) limits how many live players mount per page, and `multiview.pagination` adds Previous/Next controls when more cameras are configured. Disable pagination to mount every configured camera in one grid. The visual editor exposes all three options, and the grid supports more than four cameras.
+- Replaced the fixed four-camera cap with `max_cameras` (default 24, range 1–64). Added paginated Multiview: `multiview.page_size` (default 4) limits how many live players mount per page, and `multiview.pagination` adds Previous/Next controls and clickable page dots when more cameras are configured. Disable pagination to mount every configured camera in one grid. The visual editor exposes all three options, and the grid supports more than four cameras.
 - Live now supports MSE through the Frigate integration, with individual Home Assistant fallback for each camera.
 - Added a live speaker toggle for Home Assistant camera streams and fixed competing mounts during camera switches.
 - Multiview stacks below 500 pixels by default. Use `stack_on_mobile` and `grid_columns` to change the layout.

@@ -389,12 +389,17 @@ const STYLES = `
   .cam-grid.cams-1{grid-template-columns:1fr;}
   .cam-grid.cams-2{grid-template-columns:1fr 1fr;}
   .cam-grid.cams-3,.cam-grid.cams-4{grid-template-columns:1fr 1fr;}
-  .grid-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:8px;color:var(--c-text2);font-size:12px;font-weight:600;}
+  .grid-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:8px;min-height:32px;}
   .grid-pager[hidden]{display:none;}
-  .grid-page-label{font-variant-numeric:tabular-nums;text-align:center;}
-  .grid-page-btn{min-height:32px;padding:5px 12px;border:1px solid var(--c-border2);border-radius:999px;background:var(--c-bg-panel);color:var(--c-text2);font:600 12px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:pointer;transition:background .15s var(--ease),color .15s var(--ease);}
+  .grid-page-dots{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;padding:4px 2px;}
+  .grid-page-dot{width:8px;height:8px;padding:0;border:0;border-radius:50%;background:var(--c-text3);cursor:pointer;transition:transform .15s var(--ease),background .15s var(--ease),box-shadow .15s var(--ease);}
+  .grid-page-dot:hover{background:var(--c-text2);transform:scale(1.35);}
+  .grid-page-dot.active{background:var(--c-acc);transform:scale(1.25);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-acc) 28%,transparent);}
+  .grid-page-dot.active:hover{transform:scale(1.4);}
+  .grid-page-btn{width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--c-border2);border-radius:50%;background:var(--c-bg-panel);color:var(--c-text2);font:600 16px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:pointer;transition:background .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease);}
   .grid-page-btn:hover:not(:disabled){color:var(--c-acc-text);border-color:var(--c-acc-bdr);}
   .grid-page-btn:disabled{opacity:.38;cursor:default;}
+  .grid-page-dot:focus-visible,.grid-page-btn:focus-visible{outline:2px solid var(--c-acc);outline-offset:3px;}
   .grid-slot{position:relative;aspect-ratio:var(--stream-ar,16/9);background:var(--c-bg-deep);overflow:hidden;cursor:pointer;transition:box-shadow .15s var(--ease);}
   .grid-slot:hover{box-shadow:inset 0 0 0 2px var(--c-acc-bdr);}
   .grid-slot.placeholder{background:#000;cursor:default;}
@@ -12275,10 +12280,17 @@ const multiviewGridPageMethods = {
     }
     const prev = info.page > 0;
     const next = info.page < info.pages - 1;
+    const dots = Array.from({ length: info.pages }, (_, index) => {
+      const active = index === info.page;
+      const first = index * info.size + 1;
+      const last = Math.min(total, (index + 1) * info.size);
+      const range = `cameras ${first}–${last}`;
+      return `<button class="grid-page-dot${active ? ' active' : ''}" type="button" data-grid-page="${index}" aria-label="Page ${index + 1} of ${info.pages}: ${range}"${active ? ' aria-current="page"' : ''} title="${first === last ? `Camera ${first}` : `Cameras ${first}–${last}`}"></button>`;
+    }).join('');
     el.innerHTML = `
-      <button class="grid-page-btn" type="button" data-grid-page="${info.page - 1}" ${prev ? '' : 'disabled'} aria-label="Previous camera page">‹ Prev</button>
-      <span class="grid-page-label">Page ${info.page + 1} of ${info.pages} · Cameras ${info.start + 1}–${info.end} of ${total}</span>
-      <button class="grid-page-btn" type="button" data-grid-page="${info.page + 1}" ${next ? '' : 'disabled'} aria-label="Next camera page">Next ›</button>`;
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page - 1}" ${prev ? '' : 'disabled'} aria-label="Previous camera page">‹</button>
+      <span class="grid-page-dots" role="group" aria-label="Multiview pages">${dots}</span>
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page + 1}" ${next ? '' : 'disabled'} aria-label="Next camera page">›</button>`;
   },
 
   async _setGridPage(requested) {

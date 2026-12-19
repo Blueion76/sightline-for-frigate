@@ -32,10 +32,17 @@ export const multiviewGridPageMethods = {
     }
     const prev = info.page > 0;
     const next = info.page < info.pages - 1;
+    const dots = Array.from({ length: info.pages }, (_, index) => {
+      const active = index === info.page;
+      const first = index * info.size + 1;
+      const last = Math.min(total, (index + 1) * info.size);
+      const range = `cameras ${first}–${last}`;
+      return `<button class="grid-page-dot${active ? ' active' : ''}" type="button" data-grid-page="${index}" aria-label="Page ${index + 1} of ${info.pages}: ${range}"${active ? ' aria-current="page"' : ''} title="${first === last ? `Camera ${first}` : `Cameras ${first}–${last}`}"></button>`;
+    }).join('');
     el.innerHTML = `
-      <button class="grid-page-btn" type="button" data-grid-page="${info.page - 1}" ${prev ? '' : 'disabled'} aria-label="Previous camera page">‹ Prev</button>
-      <span class="grid-page-label">Page ${info.page + 1} of ${info.pages} · Cameras ${info.start + 1}–${info.end} of ${total}</span>
-      <button class="grid-page-btn" type="button" data-grid-page="${info.page + 1}" ${next ? '' : 'disabled'} aria-label="Next camera page">Next ›</button>`;
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page - 1}" ${prev ? '' : 'disabled'} aria-label="Previous camera page">‹</button>
+      <span class="grid-page-dots" role="group" aria-label="Multiview pages">${dots}</span>
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page + 1}" ${next ? '' : 'disabled'} aria-label="Next camera page">›</button>`;
   },
 
   async _setGridPage(requested) {
