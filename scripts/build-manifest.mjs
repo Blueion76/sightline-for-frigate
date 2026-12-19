@@ -84,6 +84,7 @@ export const BUNDLE_MODULES = [
   'src/card/multiview/controller.js',
   'src/card/multiview/timeline-ui.js',
   'src/card/multiview/media-browser.js',
+  'src/card/multiview/grid-pages.js',
   'src/card/multiview.js',
   'src/card/responsive-ux.js',
   'src/card/ui/playback-layout.js',

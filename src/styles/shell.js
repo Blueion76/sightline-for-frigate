@@ -1650,6 +1650,9 @@ ${STYLES}
 .card.stream-height-explicit:not(.editor-preview).grid-mode .cam-grid.cams-4{
   grid-template-rows:minmax(0,1fr) minmax(0,1fr) !important;
 }
+.card.stream-height-explicit:not(.editor-preview).grid-mode .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){
+  grid-auto-rows:minmax(0,1fr) !important;
+}
 .card.stream-height-explicit:not(.editor-preview).grid-mode .grid-slot{
   aspect-ratio:auto !important;
   min-height:0 !important;

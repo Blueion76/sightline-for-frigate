@@ -17,6 +17,7 @@ export function initializeCardState(card) {
   // Camera selection and per-camera caches.
   card._activeCamIdx = 0;
   card._camCache = {};
+  card._gridPage = 0;
   card._viewMode = 'single';
   card._eventsMode = 'camera';
   card._cardWidth = 0;

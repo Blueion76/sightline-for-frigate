@@ -17,17 +17,24 @@ export function shouldShowFullscreenButton({isLive=false,inGrid=false,isIOS=fals
 export const liveViewMethods = {
 async _mountGrid({ live = true } = {}) {
     const grid = this.shadowRoot.querySelector('#cam-grid'); if (!grid) return;
-    const n = this._config.cameras.length;
+    // Pagination is owned by the Multiview module. Fall back to every camera
+    // when the card is constructed with only the live methods (unit tests).
+    const camIndices = typeof this._gridPageIndices === 'function'
+      ? this._gridPageIndices()
+      : this._config.cameras.map((_, i) => i);
+    const n = camIndices.length;
     const slots = n === 3 ? 4 : n;   // 3 cams → 4 slots, last is placeholder
     grid.className = `cam-grid cams-${n}`;
     this._clearGrid();
     for (let i = 0; i < slots; i++) {
       const slot = document.createElement('div');
-      const isPlaceholder = i >= n;
+      const camIndex = camIndices[i];
+      const isPlaceholder = camIndex === undefined;
       if (isPlaceholder) slot.setAttribute('data-grid-filler', '');
       slot.className = `grid-slot${isPlaceholder ? ' placeholder' : ''}`;
       if (!isPlaceholder) {
-        const c = this._config.cameras[i];
+        slot.dataset.camIndex = String(camIndex);
+        const c = this._config.cameras[camIndex];
         const name = cap(camDisplayName(c));
         if (live) this._mountCameraPlayer(slot, c, true, this._config.stream_type === 'mse');
         // label
@@ -38,7 +45,7 @@ async _mountGrid({ live = true } = {}) {
         // guard: buttons inside the slot handle their own action; don't also switch camera
         slot.addEventListener('click', ev => {
           if (ev.target.closest('.grid-fs-btn,.grid-close-btn,[data-restore-slot]')) return;
-          this._switchCamera(i); this._renderCamSwitcher();
+          this._switchCamera(camIndex); this._renderCamSwitcher();
         });
         // Per-slot fullscreen is desktop-only. On iOS keep custom fullscreen
         // affordances out of view to avoid handing live MediaStreams to AVPlayer.
@@ -52,6 +59,7 @@ async _mountGrid({ live = true } = {}) {
       }
       grid.appendChild(slot);
     }
+    this._renderGridPager?.();
   },
 
 _canPlayRecordedMedia(event) {
@@ -254,6 +262,7 @@ _setViewMode(mode, options={}) {
     }
     this._renderCamSwitcher();
     this._applyBrowse();
+    this._renderGridPager?.();
     this.shadowRoot.querySelectorAll('[data-viewmode]').forEach(p =>
       p.classList.toggle('active', p.dataset.viewmode === mode));
   },

@@ -20,7 +20,7 @@ Sightline brings your Frigate cameras, live view, timeline, clips, recordings, r
 - Filters for labels, zones, review state, and recognized faces
 - Timeline range selection for downloading recording clips
 - Two-way audio for compatible go2rtc camera streams
-- Multi-camera support for up to 4 Frigate cameras
+- Configurable multi-camera support with paginated Multiview
 - Single-camera, Multiview, and auto-rotation modes
 - Full-card clip playback from grid/Multiview with an obvious return-to-live control
 - Responsive wide-screen layout: video, timeline, and media browser can sit side-by-side
@@ -115,7 +115,7 @@ If your Frigate camera name and go2rtc stream name are the same, `go2rtc_stream`
 
 ## Multiple cameras
 
-Sightline supports up to four Frigate cameras:
+Sightline supports a configurable number of Frigate cameras (24 by default, up to 64) and paginates Multiview so only the cameras on the current page mount live players:
 
 ```yaml
 type: custom:sightline-card
@@ -132,6 +132,15 @@ cameras:
   - entity: camera.back_yard
     name: Back Yard
     go2rtc_stream: back_yard
+```
+
+Set `max_cameras` to change the total camera limit. Multiview is paginated by default: `multiview.page_size` controls how many cameras mount per page (4 by default), and `multiview.pagination` adds Previous/Next controls whenever the camera list spans more than one page. Set `multiview.pagination: false` to mount every configured camera in a single grid.
+
+```yaml
+max_cameras: 12
+multiview:
+  page_size: 4
+  pagination: true
 ```
 
 On cards narrower than 500 pixels, Multiview stacks the cameras in a single column. Scroll down to see all feeds. A fixed `stream_height` scrolls the camera rows inside that height. The same timeline and controls apply to the entire grid. Resizing the dashboard keeps the existing players running.
@@ -394,7 +403,9 @@ If `bg_color` is set, that color becomes the tint for the translucent card surfa
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `cameras` | required | One to four Frigate camera definitions. |
+| `cameras` | required | One or more Frigate camera definitions. Entries beyond `max_cameras` are ignored. |
+| `max_cameras` | `24` | Maximum number of configured cameras. Range 1–64. |
+| `multiview` | `{page_size: 4, pagination: true}` | Multiview paging options; see [Multiview object](#multiview-object). |
 | `window_hours` | `24` | Initial media-browser history range. |
 | `refresh_seconds` | `45` | Frigate metadata/event refresh interval. Minimum 15 seconds. |
 | `default_view` | `single` | `single` or `multiview` for multiple cameras. `grid` is also accepted. |
@@ -428,6 +439,15 @@ Each entry in `cameras:` supports:
 | `name` | No | Optional display name. |
 | `frigate_client_id` | No | Frigate integration instance/client ID, useful with multiple Frigate servers. |
 | `go2rtc_stream` | No | Override the go2rtc stream name if it differs from the Frigate camera name. |
+
+### Multiview object
+
+Each option under `multiview:` supports:
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `page_size` | `4` | Maximum number of cameras mounted per Multiview page. Range 1–24. Only cameras on the active page create live players. |
+| `pagination` | `true` | Show Previous/Next controls and mount one page at a time when there are more cameras than `page_size`. Set to `false` to mount every configured camera in a single grid. |
 
 ## Complete example
 

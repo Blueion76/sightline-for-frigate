@@ -7,6 +7,7 @@ import { multiviewPlayerMethods } from './multiview/player.js';
 import { multiviewControllerMethods } from './multiview/controller.js';
 import { multiviewTimelineMethods } from './multiview/timeline-ui.js';
 import { multiviewMediaMethods } from './multiview/media-browser.js';
+import { multiviewGridPageMethods } from './multiview/grid-pages.js';
 
 export const multiviewMethods = mergeMethodGroups(
   multiviewCoreMethods,
@@ -14,4 +15,5 @@ export const multiviewMethods = mergeMethodGroups(
   multiviewControllerMethods,
   multiviewTimelineMethods,
   multiviewMediaMethods,
+  multiviewGridPageMethods,
 );

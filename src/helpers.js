@@ -43,3 +43,61 @@ export function normalizeMediaTabs(hiddenIn, defaultIn) {
 }
 
 export function camDisplayName(c) { return c.name || (c.entity||'').replace(/^camera\./,'').replace(/_/g,' '); }
+
+export const DEFAULT_MAX_CAMERAS = 24;
+export const HARD_MAX_CAMERAS = 64;
+export const DEFAULT_MULTIVIEW_PAGE_SIZE = 4;
+export const MAX_MULTIVIEW_PAGE_SIZE = 24;
+
+/** Normalize the configurable camera limit. Out-of-range values are clamped. */
+export function normalizeMaxCameras(value) {
+  if (value === '' || value == null) return DEFAULT_MAX_CAMERAS;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return DEFAULT_MAX_CAMERAS;
+  return Math.max(1, Math.min(HARD_MAX_CAMERAS, n));
+}
+
+/** Normalize the paginated Multiview settings while preserving the defaults. */
+export function normalizeMultiviewSettings(value) {
+  const source = (value && typeof value === 'object') ? value : {};
+  const rawPageSize = source.page_size;
+  const pageSize = (rawPageSize === '' || rawPageSize == null) ? NaN : Math.round(Number(rawPageSize));
+  return {
+    page_size: Number.isFinite(pageSize)
+      ? Math.max(1, Math.min(MAX_MULTIVIEW_PAGE_SIZE, pageSize))
+      : DEFAULT_MULTIVIEW_PAGE_SIZE,
+    pagination: source.pagination !== false,
+  };
+}
+
+/**
+ * Resolve the current Multiview page. With pagination disabled the entire
+ * camera list is returned as a single page so every configured camera mounts.
+ */
+export function multiviewPageInfo(totalIn, settingsIn, pageIn) {
+  const total = Math.max(0, Math.floor(Number(totalIn) || 0));
+  const settings = normalizeMultiviewSettings(settingsIn);
+  if (!settings.pagination) {
+    return {
+      page: 0,
+      pages: 1,
+      size: Math.max(1, total),
+      start: 0,
+      end: total,
+      indices: Array.from({ length: total }, (_, i) => i),
+    };
+  }
+  const size = settings.page_size;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(Math.max(0, Math.floor(Number(pageIn) || 0)), pages - 1);
+  const start = page * size;
+  const end = Math.min(total, start + size);
+  return {
+    page,
+    pages,
+    size,
+    start,
+    end,
+    indices: Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i),
+  };
+}

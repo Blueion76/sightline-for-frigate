@@ -9,6 +9,7 @@ Home Assistant loads one production file: `dist/sightline-for-frigate.js`. Devel
 - `src/styles.js` — the complete card stylesheet/template string.
 - `src/card/core.js` — configuration, Home Assistant binding, and lifecycle.
 - `src/card/live.js` — live engine, go2rtc/WebRTC, fullscreen recovery, and camera switching.
+- `src/card/multiview/` — per-camera recording synchronization, aggregate media filters, and paginated grid page selection.
 - `src/card/talk.js` — two-way audio and microphone lifecycle.
 - `src/card/data.js` — Frigate/HA API access, metadata, event/review/recording loading.
 - `src/card/render-shell.js` — primary DOM shell construction.

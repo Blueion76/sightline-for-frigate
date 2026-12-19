@@ -211,10 +211,16 @@ export const STYLES = `
   .scb-btn svg{width:18px;height:18px;}
 
   /* ── camera grid ── */
-  .cam-grid{display:grid;width:100%;}
+  .cam-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;}
   .cam-grid.cams-1{grid-template-columns:1fr;}
   .cam-grid.cams-2{grid-template-columns:1fr 1fr;}
   .cam-grid.cams-3,.cam-grid.cams-4{grid-template-columns:1fr 1fr;}
+  .grid-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:8px;color:var(--c-text2);font-size:12px;font-weight:600;}
+  .grid-pager[hidden]{display:none;}
+  .grid-page-label{font-variant-numeric:tabular-nums;text-align:center;}
+  .grid-page-btn{min-height:32px;padding:5px 12px;border:1px solid var(--c-border2);border-radius:999px;background:var(--c-bg-panel);color:var(--c-text2);font:600 12px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:pointer;transition:background .15s var(--ease),color .15s var(--ease);}
+  .grid-page-btn:hover:not(:disabled){color:var(--c-acc-text);border-color:var(--c-acc-bdr);}
+  .grid-page-btn:disabled{opacity:.38;cursor:default;}
   .grid-slot{position:relative;aspect-ratio:var(--stream-ar,16/9);background:var(--c-bg-deep);overflow:hidden;cursor:pointer;transition:box-shadow .15s var(--ease);}
   .grid-slot:hover{box-shadow:inset 0 0 0 2px var(--c-acc-bdr);}
   .grid-slot.placeholder{background:#000;cursor:default;}
@@ -238,17 +244,23 @@ export const STYLES = `
   .cam-grid:-webkit-full-screen{width:100vw;height:100vh;max-height:none!important;background:#000;animation:fsIn .3s var(--ease);}
   .cam-grid:fullscreen .grid-slot,.cam-grid:-webkit-full-screen .grid-slot{aspect-ratio:unset;border-radius:0;}
   .cam-grid:fullscreen.cams-3,.cam-grid:fullscreen.cams-4,.cam-grid:-webkit-full-screen.cams-3,.cam-grid:-webkit-full-screen.cams-4{grid-template-rows:1fr 1fr;}
+  .cam-grid:fullscreen:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4),
+  .cam-grid:-webkit-full-screen:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){grid-auto-rows:minmax(0,1fr);}
   .grid-label{position:absolute;bottom:5px;left:7px;font-size:11px;font-weight:600;letter-spacing:-.01em;color:rgba(255,255,255,.92);text-shadow:0 1px 2px rgba(0,0,0,.7);background:rgba(20,20,22,.5);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);padding:2px 8px;border-radius:20px;pointer-events:none;z-index:var(--z-base);}
-  /* 3/4-cam grid: cap height so 2 rows fit viewport */
+  /* Multi-row grids: cap height so the page fits the viewport. */
+  .card.grid-mode .cam-grid:not(.cams-1):not(.cams-2) { max-height:var(--stream-h,70vh); }
   .card.grid-mode .cam-grid.cams-3,
-  .card.grid-mode .cam-grid.cams-4 { max-height:var(--stream-h,70vh); grid-template-rows:1fr 1fr; }
+  .card.grid-mode .cam-grid.cams-4 { grid-template-rows:1fr 1fr; }
   .card.grid-mode .cam-grid.cams-3 .grid-slot,
   .card.grid-mode .cam-grid.cams-4 .grid-slot { aspect-ratio:unset; min-height:0; }
+  /* Larger configurable pages keep tile proportions and scroll inside the cap. */
+  .card.grid-mode .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4) { overflow-y:auto; align-content:start; }
   /* Single stream: optional height cap */
   #eng-wrap { max-height:var(--stream-h,none); }
   /* Mobile grid: show 2×2 at same total height as a single stream (56.25vw = 16:9) */
   .card.mobile .cam-grid { max-height:56.25vw; }
   .card.mobile .cam-grid .grid-slot { aspect-ratio:unset; min-height:0; }
+  .card.mobile .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){grid-auto-rows:minmax(0,1fr);overflow-y:auto;}
 
   /* ── info row ── */
   .info-row{display:flex;align-items:center;justify-content:space-between;padding:12px 18px 10px;border-bottom:.5px solid var(--c-border);}

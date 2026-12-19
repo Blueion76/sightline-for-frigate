@@ -41,6 +41,7 @@ function queryPlaybackWorkspace(card) {
     layout: query('.layout'),
     engine: query('#eng-wrap'),
     grid: query('#cam-grid'),
+    pager: query('#grid-pager'),
     camSwitcher: query('#cam-switcher'),
   };
 }
@@ -134,6 +135,7 @@ export const playbackLayoutMethods = {
       saveStyle(workspace.engine,'playbackWidth','width');
       saveStyle(workspace.engine,'playbackMaxWidth','max-width');
       saveStyle(workspace.grid,'playbackDisplay','display');
+      saveStyle(workspace.pager,'playbackDisplay','display');
       saveStyle(workspace.camSwitcher,'playbackDisplay','display');
 
       // Multiview synchronizes timeline/media heights to the live grid column.
@@ -160,6 +162,7 @@ export const playbackLayoutMethods = {
       workspace.engine?.style.setProperty('width','100%','important');
       workspace.engine?.style.setProperty('max-width','none','important');
       workspace.grid?.style.setProperty('display','none','important');
+      workspace.pager?.style.setProperty('display','none','important');
       workspace.camSwitcher?.style.setProperty('display','none','important');
     }
 
@@ -199,6 +202,7 @@ export const playbackLayoutMethods = {
     restoreStyle(workspace.engine,'playbackWidth','width');
     restoreStyle(workspace.engine,'playbackMaxWidth','max-width');
     restoreStyle(workspace.grid,'playbackDisplay','display');
+    restoreStyle(workspace.pager,'playbackDisplay','display');
     restoreStyle(workspace.camSwitcher,'playbackDisplay','display');
 
     if(returnToGrid) {

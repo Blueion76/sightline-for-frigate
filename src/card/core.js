@@ -2,7 +2,7 @@
  * Home Assistant lifecycle, normalized configuration and shared card-level utilities.
  */
 import { VERSION, CARD_TAG, DAY, DEFAULT_ROTATE_S, ICONS, LABEL_COLORS, PALETTE, TIMELINE_GLYPHS, CAM_COLORS } from '../constants.js';
-import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName, normalizeMediaTabs } from '../helpers.js';
+import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName, normalizeMediaTabs, normalizeMaxCameras, normalizeMultiviewSettings } from '../helpers.js';
 import { STYLES } from '../styles.js';
 
 export function normalizeDefaultView(value, cameraCount) {
@@ -17,6 +17,8 @@ setConfig(config) {
     config = (config && typeof config === 'object') ? config : {};
     let cameras = [];
     const rootGo2rtc = (config.go2rtc && typeof config.go2rtc === 'object') ? config.go2rtc : {};
+    const maxCameras = normalizeMaxCameras(config.max_cameras);
+    const multiview = normalizeMultiviewSettings(config.multiview);
     if (Array.isArray(config.cameras)) {
       cameras = config.cameras.map(c => {
         if (typeof c === 'string') return { entity:c, name:null, frigate_client_id:null, go2rtc_stream:null };
@@ -28,7 +30,7 @@ setConfig(config) {
     if (!cameras.length && singleEntity) cameras = [{ entity:singleEntity, name:config.title||null, frigate_client_id:config.frigate_client_id || rootGo2rtc.frigate_client_id || null, go2rtc_stream:config.go2rtc_stream || rootGo2rtc.stream || null }];
     this._configError = cameras.length ? null : 'Select a Frigate camera entity.';
     if (!cameras.length) cameras = [{ entity:'', name:null, go2rtc_stream:null, frigate_client_id:null }];
-    if (cameras.length > 4) cameras = cameras.slice(0, 4);
+    if (cameras.length > maxCameras) cameras = cameras.slice(0, maxCameras);
 
     const timelineIn = (config.timeline && typeof config.timeline === 'object') ? config.timeline : {};
     const downloadIn = (config.download && typeof config.download === 'object') ? config.download : {};
@@ -68,8 +70,11 @@ setConfig(config) {
       this._activeCamIdx = 0;
       this._camCache = {};
     }
+    this._gridPage = 0;
     this._config = {
       cameras,
+      max_cameras: maxCameras,
+      multiview,
       window_hours: Math.max(1,Math.min(720,Number(config.window_hours)||24)),
       refresh_seconds: Math.max(15,Math.min(3600,Number(config.refresh_seconds)||45)),
       rotate_seconds: num(config.rotate_seconds,0,0,3600),

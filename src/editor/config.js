@@ -1,5 +1,5 @@
 /** Read editor controls, normalize card configuration, and emit HA updates. */
-import { normalizeMediaTabs } from '../helpers.js';
+import { normalizeMediaTabs, normalizeMaxCameras, normalizeMultiviewSettings } from '../helpers.js';
 export const editorConfigMethods = {
 setConfig(c) { this._config=c; this._render(); },
 
@@ -26,6 +26,11 @@ _u() {
     delete c.title;
     delete c.subtitle;
     delete c.browse_expanded;
+    c.max_cameras = normalizeMaxCameras(g('max_cameras'));
+    c.multiview = normalizeMultiviewSettings({
+      page_size: g('multiview_page_size'),
+      pagination: this.querySelector('#multiview_pagination')?.checked !== false,
+    });
     c.window_hours=Math.max(1,Math.min(720,Number(w)||24));
     c.rotate_seconds = Math.max(0,Math.min(3600,Number(r)||0));
     c.refresh_seconds=Math.max(15,Math.min(3600,Number(g('refresh_seconds')||45)));
