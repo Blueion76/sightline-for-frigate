@@ -5,6 +5,7 @@ const engine = page => card(page).locator('#engine');
 test.beforeEach(async ({ page }) => {
   page.previewErrors = [];
   page.on('pageerror', e => page.previewErrors.push(e.message));
+  await page.routeWebSocket(/\/go2rtc\/ws\/api\/ws/, socket => page.liveSocket(socket));
   await page.goto('/?cameras=3');
   await expect(card(page).locator('#cam-grid ha-camera-stream')).toHaveCount(3);
   await expect(card(page).locator('.media-gallery-head .section-label')).toHaveText('Clips');
@@ -95,16 +96,18 @@ test('MSE decodes fragmented MP4 through the signed go2rtc socket and falls back
   expect(fragments.length).toBeGreaterThan(1);
   let socket;
   const offers = [];
-  await page.routeWebSocket(/\/api\/frigate\/demo\/go2rtc\/ws\/api\/ws/, ws => {
+  page.liveSocket = ws => {
     socket = ws;
     ws.onMessage(msg => {
       offers.push(JSON.parse(msg));
       ws.send(JSON.stringify({type:'mse', value:'video/mp4; codecs="avc1.42c01e"'}));
       for (const fragment of fragments) ws.send(Buffer.from(fragment));
     });
-  });
+  };
   await card(page).evaluate(c => c.setConfig({camera_entity:'camera.front_door', stream_type:'mse', go2rtc_stream:'Porch & Gate'}));
   const video = engine(page).locator(':scope > video');
+  await expect.poll(() => page.evaluate(() => window.preview.mock.requests
+    .some(req => req.type === 'auth/sign_path' && req.path.includes('/go2rtc/ws/api/ws?src=Porch%20%26%20Gate')))).toBe(true);
   await expect.poll(() => offers.length).toBe(1);
   expect(offers[0].type).toBe('mse');
   expect(offers[0].value).toContain('avc1');
@@ -118,13 +121,13 @@ test('MSE decodes fragmented MP4 through the signed go2rtc socket and falls back
 
 test('failed MSE tile falls back independently and the editor preserves live settings', async ({page}) => {
   const requests = [];
-  await page.routeWebSocket(/\/go2rtc\/ws\/api\/ws/, ws => {
+  page.liveSocket = ws => {
     ws.onMessage(() => {
       const name = new URL(ws.url()).searchParams.get('src');
       requests.push(name);
       if (name === 'garden') ws.send(JSON.stringify({type:'error',value:'offline'}));
     });
-  });
+  };
   await card(page).evaluate(c => c.setConfig({cameras:c._config.cameras, default_view:'multiview', stream_type:'mse'}));
   await expect.poll(() => requests.slice().sort()).toEqual(['driveway','front_door','garden']);
   await expect(card(page).locator('#cam-grid ha-camera-stream')).toHaveCount(1);
