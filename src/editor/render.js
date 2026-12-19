@@ -22,12 +22,12 @@ _render() {
             <option value="">— select camera —</option>
             ${opts(c.entity||'')}
           </select>
-          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${c.name||''}">
+          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${esc(c.name)}">
           ${cams.length > 1 ? `<button class="xb" data-remove-cam="${i}" title="Remove">✕</button>` : ''}
         </div>
         <div class="cam-advanced">
-          <input type="text" class="tf" data-cam-client="${i}" placeholder="Frigate instance/client ID (optional)" value="${c.frigate_client_id||''}">
-          <input type="text" class="tf" data-cam-stream="${i}" placeholder="go2rtc stream name (optional)" value="${c.go2rtc_stream||''}">
+          <input type="text" class="tf" data-cam-client="${i}" placeholder="Frigate instance/client ID (optional)" value="${esc(c.frigate_client_id||'')}">
+          <input type="text" class="tf" data-cam-stream="${i}" placeholder="go2rtc stream name (optional)" value="${esc(c.go2rtc_stream||'')}">
         </div>
       </div>`).join('');
 
@@ -101,8 +101,8 @@ _render() {
               <input type="checkbox" id="use_accent" ${this._config?.accent_color?'checked':''}> Custom accent
             </label>
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="color" id="accent_color" value="${this._config?.accent_color||'#3b82f6'}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
-              <span style="font-size:11px;color:#6b7280" id="accent_lbl">${this._config?.accent_color||'#3b82f6'}</span>
+              <input type="color" id="accent_color" value="${esc(this._config?.accent_color||'#3b82f6')}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
+              <span style="font-size:11px;color:#6b7280" id="accent_lbl">${esc(this._config?.accent_color||'#3b82f6')}</span>
             </div>
           </div>
           <div>
@@ -110,8 +110,8 @@ _render() {
               <input type="checkbox" id="use_bg" ${this._config?.bg_color?'checked':''}> Custom background
             </label>
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="color" id="bg_color" value="${this._config?.bg_color||'#1c2233'}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
-              <span style="font-size:11px;color:#6b7280" id="bg_lbl">${this._config?.bg_color||'#1c2233'}</span>
+              <input type="color" id="bg_color" value="${esc(this._config?.bg_color||'#1c2233')}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
+              <span style="font-size:11px;color:#6b7280" id="bg_lbl">${esc(this._config?.bg_color||'#1c2233')}</span>
             </div>
           </div>
         </div>
@@ -147,7 +147,7 @@ _render() {
         </div>
         <div style="margin-top:6px">
           <label><span style="font-size:11px;color:#6b7280">Rotate interval (seconds, 0 = use default ${DEFAULT_ROTATE_S}s)</span>
-            <input name="rotate_seconds" class="tf" id="rotate_seconds" type="number" value="${this._config?.rotate_seconds??0}" min="0" style="margin-top:3px">
+            <input name="rotate_seconds" class="tf" id="rotate_seconds" type="number" value="${esc(this._config?.rotate_seconds??0)}" min="0" style="margin-top:3px">
           </label>
         </div>
       </div>
@@ -165,7 +165,7 @@ _render() {
       <div class="section">
         <span class="field-label">Stream height (vh, optional)</span>
         <input name="stream_height" class="tf" id="stream_height" type="number"
-          value="${this._config?.stream_height||''}" min="20" max="100"
+          value="${esc(this._config?.stream_height||'')}" min="20" max="100"
           placeholder="Blank = use aspect ratio">
         <small class="mini-help">Blank: Aspect ratio controls the player height. Set a value (for example 50) to force 50vh on the dashboard; an explicit height intentionally overrides Aspect ratio. The editor preview scales/caps this only for readability.</small>
       </div>
@@ -182,6 +182,12 @@ _render() {
           <label class="chk-lbl">
             <input type="checkbox" id="stream_resizable" ${this._config?.stream_resizable?'checked':''}> Let me drag-resize the live view
           </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_fill_width" ${this._config?.live_fill_width!==false?'checked':''}> Fill the full width with the live video (makes the card taller instead of showing side bars)
+          </label>
         </div>
 
         <div style="margin-top:10px">
@@ -196,7 +202,7 @@ _render() {
             }).join('')}
           </select>
           <input class="tf" id="aspect_ratio_custom" type="text" placeholder="e.g. 3:2"
-            value="${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? this._config.aspect_ratio : ''}"
+            value="${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? esc(this._config.aspect_ratio) : ''}"
             style="margin-top:6px;display:${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? 'block' : 'none'}">
         </div>
       </div>
@@ -204,8 +210,8 @@ _render() {
       <div class="section">
         <span class="field-label">Data & browser</span>
         <div class="adv-grid">
-          <label><span class="field-label">Browser history window (hours)</span><input class="tf" id="window_hours" type="number" min="1" max="720" value="${this._config?.window_hours||24}"><small class="mini-help">Initial events/reviews history loaded for browsing.</small></label>
-          <label><span class="field-label">Refresh interval (seconds)</span><input class="tf" id="refresh_seconds" type="number" min="15" max="3600" value="${this._config?.refresh_seconds||45}"><small class="mini-help">Background Frigate metadata/event refresh.</small></label>
+          <label><span class="field-label">Browser history window (hours)</span><input class="tf" id="window_hours" type="number" min="1" max="720" value="${esc(this._config?.window_hours||24)}"><small class="mini-help">Initial events/reviews history loaded for browsing.</small></label>
+          <label><span class="field-label">Refresh interval (seconds)</span><input class="tf" id="refresh_seconds" type="number" min="15" max="3600" value="${esc(this._config?.refresh_seconds||45)}"><small class="mini-help">Background Frigate metadata/event refresh.</small></label>
           <label><span class="field-label">Reviews default</span><select class="tf" id="reviewed_default"><option value="all" ${(med.reviewed_default||'all')==='all'?'selected':''}>All</option><option value="unreviewed" ${med.reviewed_default==='unreviewed'?'selected':''}>Unreviewed</option><option value="reviewed" ${med.reviewed_default==='reviewed'?'selected':''}>Reviewed</option></select></label>
         </div>
       </div>
@@ -214,7 +220,7 @@ _render() {
         <summary>Timeline</summary>
         <div class="adv-grid">
           <label class="chk-lbl"><input type="checkbox" id="timeline_enabled" ${tl.enabled!==false?'checked':''}> Show timeline on Live</label>
-          <label><span class="field-label">Default zoom (minutes)</span><input class="tf" id="timeline_default_minutes" type="number" min="5" max="60" value="${tl.default_minutes??10}"></label>
+          <label><span class="field-label">Default zoom (minutes)</span><input class="tf" id="timeline_default_minutes" type="number" min="5" max="60" value="${esc(tl.default_minutes??10)}"></label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_thumbnails" ${tl.show_thumbnails!==false?'checked':''}> Event thumbnails</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_glyphs" ${tl.show_glyphs!==false?'checked':''}> Detection glyphs</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_legend" ${tl.show_legend!==false?'checked':''}> Detection legend</label>
@@ -222,20 +228,20 @@ _render() {
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_filter_button" ${tl.show_filter_button!==false?'checked':''}> Filter button</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_calendar_button" ${tl.show_calendar_button!==false?'checked':''}> Calendar button</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_clustering" ${tl.clustering!==false?'checked':''}> Cluster nearby detections</label>
-          <label><span class="field-label">Same-label merge gap (s)</span><input class="tf" id="timeline_same_label_cluster_seconds" type="number" min="0" max="120" value="${tl.same_label_cluster_seconds??12}"></label>
-          <label><span class="field-label">Burst cluster max gap (s)</span><input class="tf" id="timeline_visual_cluster_max_seconds" type="number" min="0" max="300" value="${tl.visual_cluster_max_seconds??60}"></label>
-          <label><span class="field-label">Max glyphs per burst</span><input class="tf" id="timeline_max_glyphs" type="number" min="1" max="6" value="${tl.max_glyphs??3}"></label>
-          <label><span class="field-label">Glyph min size (px)</span><input class="tf" id="timeline_glyph_min_px" type="number" min="12" max="40" value="${tl.glyph_min_px??20}"></label>
-          <label><span class="field-label">Glyph max size (px)</span><input class="tf" id="timeline_glyph_max_px" type="number" min="12" max="48" value="${tl.glyph_max_px??30}"></label>
-          <label><span class="field-label">Max visible thumbnails</span><input class="tf" id="timeline_max_thumbnails" type="number" min="0" max="24" value="${tl.max_thumbnails??12}"><small class="mini-help">0 hides them. Actual count still adapts to timeline height.</small></label>
+          <label><span class="field-label">Same-label merge gap (s)</span><input class="tf" id="timeline_same_label_cluster_seconds" type="number" min="0" max="120" value="${esc(tl.same_label_cluster_seconds??12)}"></label>
+          <label><span class="field-label">Burst cluster max gap (s)</span><input class="tf" id="timeline_visual_cluster_max_seconds" type="number" min="0" max="300" value="${esc(tl.visual_cluster_max_seconds??60)}"></label>
+          <label><span class="field-label">Max glyphs per burst</span><input class="tf" id="timeline_max_glyphs" type="number" min="1" max="6" value="${esc(tl.max_glyphs??3)}"></label>
+          <label><span class="field-label">Glyph min size (px)</span><input class="tf" id="timeline_glyph_min_px" type="number" min="12" max="40" value="${esc(tl.glyph_min_px??20)}"></label>
+          <label><span class="field-label">Glyph max size (px)</span><input class="tf" id="timeline_glyph_max_px" type="number" min="12" max="48" value="${esc(tl.glyph_max_px??30)}"></label>
+          <label><span class="field-label">Max visible thumbnails</span><input class="tf" id="timeline_max_thumbnails" type="number" min="0" max="24" value="${esc(tl.max_thumbnails??12)}"><small class="mini-help">0 hides them. Actual count still adapts to timeline height.</small></label>
         </div>
       </details>
 
       <details class="config-group">
         <summary>Recording downloads</summary>
         <div class="adv-grid">
-          <label><span class="field-label">Initial trim range (seconds)</span><input class="tf" id="download_default_range_seconds" type="number" min="2" max="1800" value="${dl.default_range_seconds??60}"></label>
-          <label><span class="field-label">Maximum trim range (minutes)</span><input class="tf" id="download_max_range_minutes" type="number" min="1" max="720" value="${dl.max_range_minutes??120}"></label>
+          <label><span class="field-label">Initial trim range (seconds)</span><input class="tf" id="download_default_range_seconds" type="number" min="2" max="1800" value="${esc(dl.default_range_seconds??60)}"></label>
+          <label><span class="field-label">Maximum trim range (minutes)</span><input class="tf" id="download_max_range_minutes" type="number" min="1" max="720" value="${esc(dl.max_range_minutes??120)}"></label>
         </div>
       </details>
 
@@ -251,7 +257,7 @@ _render() {
         </label>
         <label><span style="font-size:11px;color:#6b7280">Talk session disconnect delay (seconds; 0 = keep connected)</span>
           <input name="two_way_audio_disconnect_seconds" class="tf" id="two_way_audio_disconnect_seconds" type="number" min="0" step="1"
-            value="${this._config?.two_way_audio_disconnect_seconds ?? 90}" style="margin-top:3px">
+            value="${esc(this._config?.two_way_audio_disconnect_seconds ?? 90)}" style="margin-top:3px">
         </label>
         <small style="color:#6b7280;font-size:11px">Live video and talk are routed only through the Home Assistant Frigate integration's authenticated <code>/api/frigate/&lt;instance&gt;/go2rtc/…</code> proxy. The card never connects the browser directly to a Frigate or go2rtc host.</small>
         <small style="color:#6b7280;font-size:11px">

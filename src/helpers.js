@@ -2,6 +2,14 @@
 import { LABEL_COLORS, PALETTE, TIMELINE_GLYPHS } from './constants.js';
 
 // Shared stateless helpers used across card modules.
+
+// Escape a value for interpolation into HTML text or a double-quoted attribute.
+// Every value that originates from Frigate (labels, sub_labels, face names,
+// zones, review titles, event/camera ids) or from card config must pass through
+// this before it is placed into an innerHTML template string.
+const HTML_ESCAPES = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+export function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]); }
+
 export function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
 export function parseWs(r) { if (typeof r === 'string') { try { return JSON.parse(r); } catch(_) { return []; } } return r; }

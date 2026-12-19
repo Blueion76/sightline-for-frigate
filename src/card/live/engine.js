@@ -28,6 +28,9 @@ _unmountEngine() {
 async _mountEngine() {
     const slot = this.shadowRoot.querySelector('#engine'); if (!slot) return;
     const entity = this._activeCam?.entity; if (!entity) return;
+    // A different camera starts unzoomed; remounting the same camera (Talk,
+    // returning from playback, iOS fullscreen recovery) keeps the framing.
+    if (this._liveZoomEntity !== entity) { this._liveZoomEntity = entity; this._resetLiveZoom(); }
     slot.innerHTML = '<div class="ph skel-stream"></div>';
     this._engine = null;
 

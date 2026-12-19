@@ -10,6 +10,8 @@ import { liveEngineMethods } from './live/engine.js';
 import { liveWebRtcMethods } from './live/webrtc.js';
 import { liveFullscreenMethods } from './live/fullscreen.js';
 import { liveViewMethods } from './live/view.js';
+import { liveZoomMethods } from './live/zoom.js';
+import { liveFitMethods } from './live/fit.js';
 
 export const liveMethods = mergeMethodGroups(
   liveDiscoveryMethods,
@@ -17,4 +19,6 @@ export const liveMethods = mergeMethodGroups(
   liveWebRtcMethods,
   liveFullscreenMethods,
   liveViewMethods,
+  liveZoomMethods,
+  liveFitMethods,
 );
