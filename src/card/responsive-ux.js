@@ -48,6 +48,9 @@ export const responsiveUxMethods = {
     card.classList.toggle('mobile',mobile);
     card.classList.toggle('dashboard-split',split);
     card.classList.toggle('workstation',workstation);
+    // Resize the same tiles so changing orientation keeps the streams and clock.
+    card.classList.toggle('grid-stacked', this._config?.grid_columns === 1 ||
+      (this._config?.stack_on_mobile !== false && w > 0 && w < 500));
 
     const galleryOpen=!!this._galleryMode;
     const timelineEnabled=this._config?.timeline?.enabled!==false;

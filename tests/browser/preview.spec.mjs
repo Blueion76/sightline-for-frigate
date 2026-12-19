@@ -80,7 +80,7 @@ test('mobile and light theme render the real card without page overflow',async({
 });
 test('multiview, filters, reset, and subscription refresh use mock HA',async({page})=>{
   await ready(page,'?cameras=3');await expect(clipRows(page)).toHaveCount(24);
-  await expect(card(page).locator('ha-camera-stream')).toHaveCount(4); // base + three grid players
+  await expect(card(page).locator('ha-camera-stream')).toHaveCount(3); // no hidden single-camera stream behind the grid
   await card(page).locator('#media-filter-btn').click();
   await expect(card(page).locator('#media-filter-panel')).toHaveClass(/open/);
   await card(page).locator('[data-mf="label"][data-mv="dog"]').click();

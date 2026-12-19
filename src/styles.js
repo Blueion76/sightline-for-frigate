@@ -163,8 +163,8 @@ export const STYLES = `
   #engine{position:absolute;inset:0;}
   /* live pinch zoom (live/zoom.js): one-finger drags still scroll the page at
      1x; the browser's own pinch-zoom is handed to the card instead. */
-  #eng-wrap{touch-action:pan-x pan-y;}
-  #eng-wrap.live-zoomed{touch-action:none;cursor:grab;}
+  #eng-wrap.live-zoom-enabled:not(:has(#viewer[style*="display: flex"])) {touch-action:pan-x pan-y;}
+  #eng-wrap.live-zoomed:not(:has(#viewer[style*="display: flex"])) {touch-action:none;cursor:grab;}
   #eng-wrap.live-zoomed.live-zoom-dragging{cursor:grabbing;}
   #eng-wrap .live-zoom-reset{position:absolute;z-index:18;top:8px;left:8px;display:inline-flex;align-items:center;gap:6px;
     height:28px;padding:0 10px;border:0;border-radius:14px;background:rgba(28,28,30,.72);color:#fff;

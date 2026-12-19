@@ -38,8 +38,11 @@ export class SightlineCard extends HTMLElement {
     return document.createElement(`${CARD_TAG}-editor`);
   }
 
-  static getStubConfig() {
-    return { camera_entity: 'camera.front_door' };
+  static getStubConfig(hass) {
+    const camera = Object.values(hass?.states || {}).find(state =>
+      state.entity_id?.startsWith('camera.') && state.attributes?.camera_name &&
+      (state.attributes.client_id || state.attributes.mqtt_client_id));
+    return camera ? { camera_entity: camera.entity_id } : {};
   }
 }
 

@@ -25,7 +25,7 @@ class PreviewCameraStream extends HTMLElement {
   render(){
     this.shadowRoot.replaceChildren();
     if(!this._state||this._state.state==='unavailable') {this.shadowRoot.innerHTML='<div style="padding:32px;color:#9ba7ad;text-align:center">Synthetic camera offline</div>';return;}
-    const v=document.createElement('video');v.src=`/dev/media/${this._state.attributes.camera_name}.mp4`;v.muted=true;v.autoplay=true;v.loop=true;v.playsInline=true;v.controls=Boolean(this.controls);v.style.cssText='width:100%;height:100%;object-fit:contain;display:block';this.shadowRoot.append(v);
+    const v=document.createElement('video');v.src=`/dev/media/${this._state.attributes.camera_name}.mp4`;v.muted=this.muted!==false;v.autoplay=true;v.loop=true;v.playsInline=true;v.controls=Boolean(this.controls);v.style.cssText='width:100%;height:100%;object-fit:contain;display:block';this.shadowRoot.append(v);
   }
   disconnectedCallback(){this.shadowRoot.querySelector('video')?.pause();}
 }

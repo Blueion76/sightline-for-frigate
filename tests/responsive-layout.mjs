@@ -77,6 +77,17 @@ function workspace(width,{timeline=true,gallery='clips'}={}){
   return {ctx,card,layout,feed,timelineWrap,timelineView,media,engWrap,camGrid,galleryEl,mediaGrid};
 }
 
+// The card's actual width controls stacking even inside a wider dashboard.
+for (const [width,options,stacked] of [
+  [390,{},true], [499,{},true], [500,{},false], [1100,{},false],
+  [390,{stack_on_mobile:false},false], [1100,{grid_columns:1,stack_on_mobile:false},true],
+]) {
+  const w=workspace(width);
+  Object.assign(w.ctx._config,options);
+  responsiveUxMethods._syncResponsiveWorkspace.call(w.ctx);
+  assert.equal(w.card.classList.contains('grid-stacked'),stacked);
+}
+
 // Workstation layout must derive columns from visible panes. Disabling the
 // timeline removes its track completely instead of leaving a blank middle gap.
 {

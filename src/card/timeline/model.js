@@ -112,7 +112,7 @@ _timelineClusterAnchor(cluster, start, end) {
   },
 
 _timelineVisualGroups(items, span, trackPx) {
-    const px=Math.max(320,Number(trackPx)||420);
+    const px=Math.max(1,Number(trackPx)||420);
     const secondsPerPx=Math.max(.001,Number(span)||1)/px;
     const desiredSeparationPx=Math.max(24,Math.min(36,px*.065));
     const configuredMax=Math.max(0,Number(this._config?.timeline?.visual_cluster_max_seconds ?? 60));

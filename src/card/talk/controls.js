@@ -5,9 +5,9 @@
  * stable so existing card behavior and tests remain unchanged.
  */
 export const talkControlMethods = {
-_talkStreamName() {
-    const cam = this._activeCam; if (!cam) return null;
-    return cam.go2rtc_stream || this._cc().cam || (cam.entity ? String(cam.entity).split('.').pop() : null) || null;
+_talkStreamName(cam = this._activeCam) {
+    if (!cam) return null;
+    return cam.go2rtc_stream || this._camCache[cam.entity]?.cam || cam.entity?.replace(/^camera\./, '') || null;
   },
 
 async _toggleTalk() {
@@ -24,7 +24,13 @@ async _toggleTalk() {
     if (this._talkSpeaking) { await this._stopTalk(); return; }
     this._talkSpeaking=true; this._talkState='connecting'; this._micDesiredMute=false;
     this._wireTalkButton();
+    const generation = this._liveGeneration;
     this._startTalk().catch(err=>{
+      if (generation !== this._liveGeneration) return;
+      if (this._talkMic) {
+        this._stopTalk(false);
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+      }
       console.warn('[Frigate] talk start failed',err);
       this._talkSpeaking=false; this._talkConnected=false; this._talkState='error';
       this._wireTalkButton(); this._renderStreamCtrl();

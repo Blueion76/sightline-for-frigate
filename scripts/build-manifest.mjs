@@ -20,6 +20,7 @@ export const BUNDLE_MODULES = [
 
   // Live camera discovery, transport and presentation.
   'src/card/live/discovery.js',
+  'src/card/live/mse.js',
   'src/card/live/engine.js',
   'src/card/live/webrtc.js',
   'src/card/live/fullscreen.js',

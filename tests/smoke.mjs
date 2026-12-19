@@ -38,8 +38,22 @@ assert.equal(typeof card._applyInitialMediaState, 'function');
 assert.equal(typeof card._setGalleryMode, 'function');
 assert.equal(typeof card._openInGridSlot, 'function');
 
+assert.deepEqual(Object.keys(Card.getStubConfig()), []);
+assert.equal(Card.getStubConfig({states:{
+  'camera.other':{entity_id:'camera.other',attributes:{}},
+  'camera.gate':{entity_id:'camera.gate',attributes:{client_id:'demo',camera_name:'gate'}},
+}}).camera_entity,'camera.gate');
+
 card._renderShell = () => {};
 card._setupMicrophoneDetection = () => {};
+card.setConfig({ camera_entity:'camera.test', stream_type:'mse', grid_columns:1, stack_on_mobile:false });
+assert.equal(card._config.stream_type, 'mse');
+assert.equal(card._config.grid_columns, 1);
+assert.equal(card._config.stack_on_mobile, false);
+card.setConfig({ camera_entity:'camera.test', stream_type:'unknown', grid_columns:99 });
+assert.equal(card._config.stream_type, 'webrtc');
+assert.equal(card._config.grid_columns, 2);
+assert.equal(card._config.stack_on_mobile, true);
 card.setConfig({ cameras:[{entity:'camera.test'}], default_tab:'clips', autoplay_latest_clip:true, timeline:{thumbnail_size:64} });
 assert.equal(card._config.default_tab, 'clips');
 assert.equal(card._config.autoplay_latest_clip, true);

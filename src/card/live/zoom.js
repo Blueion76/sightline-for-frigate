@@ -12,7 +12,7 @@
  *   zoomed (at 1x it scrolls the page as before); double-tap toggles zoom.
  * - desktop: trackpad pinch / Ctrl+wheel zooms around the cursor (Safari via
  *   gesture events); mouse drag pans while zoomed.
- * - the "N× ✕" pill resets to 1x. Switching camera or opening playback resets.
+ * - the "N× ✕" pill resets to 1x. Switching cameras resets the zoom.
  *
  * Methods are composed onto SightlineCard.prototype.
  */
@@ -108,6 +108,8 @@ _liveZoomTargetOk(wrap, target) {
 _setupLiveZoom() {
     const wrap = this.shadowRoot?.querySelector('#eng-wrap');
     if (!wrap || wrap._liveZoomWired) return;
+    if (!this._liveZoomEnabled()) { this._resetLiveZoom(); return; }
+    wrap.classList.add('live-zoom-enabled');
     wrap._liveZoomWired = true;
 
     if (!wrap.querySelector('#live-zoom-reset')) {
@@ -187,7 +189,15 @@ _setupLiveZoom() {
     const endTouch = (e) => {
       const g = this._liveZoomGesture;
       if (!g) return;
-      if (e.touches.length > 0) { beginTouch(e); return; } // pinch → pan hand-off
+      if (g.kind === 'pinch' || (g.moved && g.view.scale > 1)) {
+        suppressClick();
+        lastTap = null;
+      }
+      if (e.touches.length > 0 && e.type !== 'touchcancel') {
+        beginTouch(e);
+        this._liveZoomGesture.moved = true;
+        return;
+      }
       this._liveZoomGesture = null;
       if (e.type !== 'touchend' || g.kind !== 'pan' || g.moved || Date.now() - g.t0 > LIVE_ZOOM_TAP_MS) {
         lastTap = null;
@@ -254,9 +264,13 @@ _setupLiveZoom() {
       const up = () => {
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
+        window.removeEventListener('blur', up);
+        this._liveZoomDragCleanup = null;
         wrap.classList.remove('live-zoom-dragging');
         if (moved) suppressClick();
       };
+      this._liveZoomDragCleanup = up;
+      window.addEventListener('blur', up);
       window.addEventListener('mousemove', move);
       window.addEventListener('mouseup', up);
     });

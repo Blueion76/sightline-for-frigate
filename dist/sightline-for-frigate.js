@@ -279,8 +279,8 @@ const STYLES = `
   #engine{position:absolute;inset:0;}
   /* live pinch zoom (live/zoom.js): one-finger drags still scroll the page at
      1x; the browser's own pinch-zoom is handed to the card instead. */
-  #eng-wrap{touch-action:pan-x pan-y;}
-  #eng-wrap.live-zoomed{touch-action:none;cursor:grab;}
+  #eng-wrap.live-zoom-enabled:not(:has(#viewer[style*="display: flex"])) {touch-action:pan-x pan-y;}
+  #eng-wrap.live-zoomed:not(:has(#viewer[style*="display: flex"])) {touch-action:none;cursor:grab;}
   #eng-wrap.live-zoomed.live-zoom-dragging{cursor:grabbing;}
   #eng-wrap .live-zoom-reset{position:absolute;z-index:18;top:8px;left:8px;display:inline-flex;align-items:center;gap:6px;
     height:28px;padding:0 10px;border:0;border-radius:14px;background:rgba(28,28,30,.72);color:#fff;
@@ -3498,6 +3498,22 @@ ${STYLES}
 .card #eng-wrap:-webkit-full-screen,
 .card #eng-wrap.live-pseudo-fullscreen{height:100vh !important;height:100dvh !important;max-height:none !important;}
 
+/* Preserve the usual fullscreen grid. A height limit scrolls the stack
+   instead of reducing the aspect ratio of each live or recorded tile. */
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)){
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:none !important;
+  grid-auto-rows:max-content;
+  align-content:start;
+  aspect-ratio:auto !important;
+  overflow-y:auto !important;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) .grid-slot:not(:is(:fullscreen,:-webkit-full-screen)){
+  aspect-ratio:var(--stream-ar,16/9) !important;
+  min-width:0;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) > [data-grid-filler]{display:none;}
+
 `;
 
 // ── src/utils/apply-method-groups.js ──
@@ -3593,6 +3609,8 @@ function initializeCardState(card) {
   card._hass = null;
   card._config = null;
   card._started = false;
+  card._startSequence = 0;
+  card._resumeOnConnect = false;
   card._unsub = null;
 
   // Camera selection and per-camera caches.
@@ -3684,7 +3702,8 @@ function initializeCardState(card) {
 
   // Live video / fullscreen state.
   card._engine = null;
-  card._streamMuted = true;
+  card._liveGeneration = 0;
+  card._pendingLiveMount = null;
   card._go2rtcMountPromise = null;
   card._go2rtcLive = null;
   card._liveAudioEnabled = false;
@@ -3701,7 +3720,7 @@ function initializeCardState(card) {
 
   // Live fill-width sizing (see live/fit.js).
   card._liveFitMinPx = 0;
-  card._liveFitFsBound = false;
+  card._liveFitCleanup = null;
   card._rtcDebug = { answer: '', candidates: [], tracks: [], errors: [] };
 
   // Two-way audio / microphone state.
@@ -3785,6 +3804,12 @@ setConfig(config) {
     const streamHeightNum=Number(config.stream_height);
     const { hidden_tabs: hiddenTabs, default_tab: defaultTab } = normalizeMediaTabs(config.hidden_tabs, config.default_tab || 'live');
 
+    const restart = this._started;
+    if (restart) {
+      this._stopCard();
+      this._activeCamIdx = 0;
+      this._camCache = {};
+    }
     this._config = {
       cameras,
       window_hours: Math.max(1,Math.min(720,Number(config.window_hours)||24)),
@@ -3792,11 +3817,13 @@ setConfig(config) {
       rotate_seconds: num(config.rotate_seconds,0,0,3600),
       rotate_on_load: config.rotate_on_load === true && cameras.length > 1,
       default_view: normalizeDefaultView(config.default_view, cameras.length),
+      stack_on_mobile: config.stack_on_mobile !== false,
+      grid_columns: Number(config.grid_columns) === 1 ? 1 : 2,
       hidden_tabs: hiddenTabs,
       default_tab: defaultTab,
       autoplay_latest_clip: config.autoplay_latest_clip === true,
       stream_height: Number.isFinite(streamHeightNum) && streamHeightNum>0 ? Math.max(20,Math.min(100,streamHeightNum)) : null,
-      stream_type: config.stream_type === 'hls' ? 'hls' : 'webrtc',
+      stream_type: ['hls','mse'].includes(config.stream_type) ? config.stream_type : 'webrtc',
       aspect_ratio: aspectValid ? rawAspect : 'auto',
       stream_resizable: config.stream_resizable === true,
       live_zoom: config.live_zoom !== false,
@@ -3819,18 +3846,17 @@ setConfig(config) {
     for (const c of cameras) { if (!this._camCache[c.entity]) this._camCache[c.entity] = mkCamState(); }
     this._renderShell();
     this._setupMicrophoneDetection();
-    // A running card whose config now hides Live (for example while editing in
-    // the dashboard editor) must leave the Live view for a visible tab.
-    if (this._started && !this._galleryMode && this._liveTabHidden()) {
-      Promise.resolve().then(() => { if (!this._galleryMode && this._liveTabHidden()) this._setGalleryMode(this._config.default_tab); });
+    if (restart) {
+      this._started = true;
+      this._start();
     }
   },
 
 set hass(hass) {
     this._hass = hass;
-    if (!this._config) return;
+    if (!this._config || this._resumeOnConnect) return;
     if (!this._started) { this._started = true; this._start(); return; }
-    if (this._engine) {
+    if (this._engine?.localName === 'ha-camera-stream') {
       try { this._engine.hass = hass; } catch(_) {}
       const ent = this._activeCam?.entity;
       const newState = hass.states[ent]?.state;
@@ -3959,8 +3985,40 @@ _isEditorPreview() {
 getCardSize() { return 10; },
 getGridSize() { return { columns: 2, rows: 3 }; },
 
+connectedCallback() {
+    if (!this._resumeOnConnect) return;
+    this._resumeOnConnect = false;
+    this._renderShell();
+    if (this._hass) {
+      this._started = true;
+      this._start();
+    }
+  },
+
 disconnectedCallback() {
-    this._stopRotate(); this._cancelActivePlayback(); this._stopTalk();
+    this._resumeOnConnect = !!this._config;
+    this._stopCard();
+  },
+
+_stopCard() {
+    ++this._startSequence;
+    ++this._playSeq;
+    this._started = false;
+    this._stopRotate();
+    this._cancelActivePlayback();
+    this._unmountEngine();
+    this._clearGrid();
+    this._liveFitCleanup?.();
+    this._liveFitCleanup = null;
+    this._liveZoomDragCleanup?.();
+    this._playing = null;
+    this._playbackReturnViewMode = null;
+    this._initialMediaStateApplied = false;
+    this._viewMode = 'single';
+    this._eventsMode = 'camera';
+    this._galleryMode = '';
+    this._tab = 'live';
+    clearTimeout(this._rt);
     if (this._refresh) clearInterval(this._refresh);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);
     clearTimeout(this._timelineDataTimer); clearTimeout(this._timelineDynamicTimer); this._timelineDynamicTimer=null; this._timelineDynamicPending=false;
@@ -3978,8 +4036,10 @@ disconnectedCallback() {
   },
 
 async _start() {
+    const sequence = ++this._startSequence;
     if (this._configError || !this._activeCam?.entity) { this._renderAll(); return; }
     await this._discoverAll();
+    if (sequence !== this._startSequence) return;
     this._setupMicrophoneDetection();
     this._loadFrigateFilterMetadata();
     const now = Math.floor(Date.now()/1000);
@@ -3990,9 +4050,12 @@ async _start() {
     if (this._config.default_view === 'multiview' && this._config.cameras.length > 1) this._setViewMode('grid');
     // With Live hidden the startup tab rests on its newest item (paused), so
     // don't open a live stream only to replace it a moment later.
-    if (!this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (this._viewMode !== 'grid' && !this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (sequence !== this._startSequence) return;
     await this._loadWindow(true, true);
+    if (sequence !== this._startSequence) return;
     await this._applyInitialMediaState();
+    if (sequence !== this._startSequence) return;
     this._loadCalendar(); this._subscribe();
     this._refresh = setInterval(() => { if (this._isNowWindow()) this._loadWindow(true); this._loadFrigateFilterMetadata(); }, this._config.refresh_seconds*1000);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);
@@ -4020,7 +4083,8 @@ async _discoverOne(entity) {
     const cache = this._camCache[entity] || mkCamState();
     if (cache.discovered) return;
     const ent = this._hass.states[entity]; if (!ent) return;
-    cache.clientId = ent.attributes?.client_id || ent.attributes?.mqtt_client_id || 'frigate';
+    const camera = this._config.cameras.find(c => c.entity === entity);
+    cache.clientId = camera?.frigate_client_id || ent.attributes?.client_id || ent.attributes?.mqtt_client_id || this._config.frigate_client_id || 'frigate';
     cache.cam = ent.attributes?.camera_name || entity.replace(/^camera\./,'');
     cache.discovered = true;
     this._camCache[entity] = cache;
@@ -4030,10 +4094,134 @@ _streamStateObj(entity) {
     const raw = this._hass.states[entity]; if (!raw) return null;
     const attrs = { ...raw.attributes };
     if (this._config.stream_type === 'hls') delete attrs.frontend_stream_type;
-    else attrs.frontend_stream_type = 'web_rtc';
+    else if (this._config.stream_type === 'webrtc') attrs.frontend_stream_type = 'web_rtc';
     return { ...raw, attributes: attrs };
   }
 };
+
+// ── src/card/live/mse.js ──
+/**
+ * One go2rtc fragmented-MP4 stream per live tile. The server replies with the
+ * actual MP4 MIME type, then sends the init segment and media as binary frames.
+ * Authentication is supplied by the card's existing signed Frigate proxy.
+ */
+const MSE_CODECS = [
+  'avc1.640029', 'avc1.64002A', 'avc1.640033', 'hvc1.1.6.L153.B0',
+  'mp4a.40.2', 'mp4a.40.5', 'flac', 'opus',
+];
+
+function openMseStream(video, signUrl, onFailure) {
+  const Managed = globalThis.ManagedMediaSource;
+  const Source = Managed || globalThis.MediaSource;
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  const queue = [];
+  let queuedBytes = 0;
+  let source, socket, buffer, objectUrl, watchdog;
+  let stopped = false;
+  let requested = false;
+
+  function close() {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(watchdog);
+    listeners.abort();
+    queue.length = 0;
+    socket?.close();
+    video.pause();
+    video.srcObject = null;
+    video.removeAttribute('src');
+    video.load();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+
+  function fail() {
+    if (stopped) return;
+    close();
+    onFailure();
+  }
+
+  // Serialize appends and eviction. SourceBuffer rejects both while updating.
+  function drain() {
+    if (stopped || !buffer || buffer.updating) return;
+    try {
+      const ranges = buffer.buffered;
+      if (ranges.length) {
+        const end = ranges.end(ranges.length - 1);
+        if (!video.paused && end - video.currentTime > 4) video.currentTime = Math.max(0, end - 0.5);
+        if (end - ranges.start(0) > 30) {
+          buffer.remove(0, end - 15);
+          return;
+        }
+      }
+      if (queue.length) {
+        const next = queue.shift();
+        queuedBytes -= next.byteLength;
+        buffer.appendBuffer(next);
+      }
+    } catch { fail(); }
+  }
+
+  async function start() {
+    const codecs = MSE_CODECS.filter(codec => Source?.isTypeSupported?.(`video/mp4; codecs="${codec}"`));
+    if (!codecs.some(codec => /^(avc1|hvc1)\./.test(codec))) throw new Error('MSE video unavailable');
+    const { url } = await signUrl();
+    if (stopped) return;
+    source = new Source();
+    socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    const request = () => {
+      if (stopped || requested || source.readyState !== 'open' || socket.readyState !== WebSocket.OPEN) return;
+      requested = true;
+      try { socket.send(JSON.stringify({ type: 'mse', value: codecs.join(',') })); }
+      catch { fail(); }
+    };
+    source.addEventListener('sourceopen', request, options);
+    source.addEventListener('sourceclose', fail, options);
+    socket.addEventListener('open', request, options);
+    socket.addEventListener('close', fail, options);
+    socket.addEventListener('error', fail, options);
+    video.addEventListener('error', fail, options);
+    video.addEventListener('loadeddata', () => clearTimeout(watchdog), options);
+    socket.addEventListener('message', ({ data }) => {
+      try {
+        if (typeof data === 'string') {
+          const msg = JSON.parse(data);
+          if (msg.type === 'error') return fail();
+          if (msg.type !== 'mse') return;
+          if (buffer || !/^video\/mp4\b/i.test(msg.value) || !Source.isTypeSupported(msg.value)) return fail();
+          buffer = source.addSourceBuffer(msg.value);
+          buffer.addEventListener('error', fail, options);
+          buffer.addEventListener('updateend', drain, options);
+          return;
+        }
+        // A slow decoder must not accumulate unbounded video in the dashboard.
+        if (!buffer || !(data instanceof ArrayBuffer) || queue.length >= 512 ||
+            queuedBytes + data.byteLength > 8 * 1024 * 1024) return fail();
+        queue.push(data);
+        queuedBytes += data.byteLength;
+        drain();
+      } catch { fail(); }
+    }, options);
+    if (Managed) {
+      video.disableRemotePlayback = true;
+      video.srcObject = source;
+    } else {
+      objectUrl = URL.createObjectURL(source);
+      video.src = objectUrl;
+    }
+    video.play().catch(() => {
+      if (!stopped && !video.muted) {
+        video.muted = true;
+        video.play().catch(() => {});
+      }
+    });
+  }
+
+  watchdog = setTimeout(fail, 12000);
+  start().catch(fail);
+  return close;
+}
 
 // ── src/card/live/engine.js ──
 /**
@@ -4044,6 +4232,13 @@ _streamStateObj(entity) {
  */
 const liveEngineMethods = {
 _unmountEngine() {
+    ++this._liveGeneration;
+    this._liveZoomDragCleanup?.();
+    this._liveZoomGesture = null;
+    this._pendingLiveMount = null;
+    this._go2rtcMountPromise = null;
+    if (this._talkMic || this._talkSpeaking || this._talkMicReadyPromise) this._stopTalk(false);
+    else this._destroyGo2RTCLive();
     ++this._liveFsRecoverySeq;
     if (this._liveFsCleanup) {
       try { this._liveFsCleanup(); } catch (_) {}
@@ -4059,18 +4254,94 @@ _unmountEngine() {
     this._livePseudoFullscreen=false;
     this._removeLiveFsMirror();
     const engine = this.shadowRoot?.querySelector('#engine');
-    if (engine) engine.innerHTML = '';
+    this._closeMse(engine);
+    if (engine) engine.replaceChildren();
     this._engine = null;
+    this._applyLiveFit?.();
   },
 
-async _mountEngine() {
-    const slot = this.shadowRoot.querySelector('#engine'); if (!slot) return;
-    const entity = this._activeCam?.entity; if (!entity) return;
+_closeMse(slot) {
+    if (!slot?._closeMse) return;
+    slot._closeMse();
+    delete slot._closeMse;
+  },
+
+_clearGrid() {
+    const grid = this.shadowRoot?.querySelector('#cam-grid');
+    if (!grid) return;
+    for (const slot of grid.children) this._closeMse(slot);
+    grid.replaceChildren();
+  },
+
+// A tile owns only its own socket. A failed stream can fall back independently,
+// leaving the remaining tiles, labels and fullscreen controls in place.
+_mountCameraPlayer(slot, camera, grid = false, useMse = false) {
+    this._closeMse(slot);
+    const player = document.createElement(useMse ? 'video' : 'ha-camera-stream');
+    player.controls = !grid;
+    player.muted = grid || !this._liveAudioEnabled;
+    player.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain' +
+      (grid ? ';pointer-events:none' : '');
+    if (useMse) {
+      player.autoplay = true;
+      player.playsInline = true;
+    } else {
+      const stateObj = this._streamStateObj(camera.entity);
+      if (!stateObj) {
+        if (!grid) {
+          slot.textContent = 'Camera entity unavailable';
+          this._engine = null;
+          this._renderStreamCtrl();
+        }
+        return;
+      }
+      player.hass = this._hass;
+      player.stateObj = stateObj;
+    }
+    if (grid) {
+      slot.querySelector('video, ha-camera-stream')?.remove();
+      slot.prepend(player);
+    } else {
+      slot.replaceChildren(player);
+      this._engine = player;
+      this._wireLiveFsNudge(player);
+      this._renderStreamCtrl();
+    }
+    if (useMse) {
+      const sign = () => this._signFrigateWsUrl(this._go2rtcEndpoint(camera), this._talkStreamName(camera));
+      slot._closeMse = openMseStream(player, sign, () => {
+        if (player.parentNode === slot) this._mountCameraPlayer(slot, camera, grid);
+      });
+    }
+  },
+
+_mountEngine() {
+    const slot = this.shadowRoot.querySelector('#engine');
+    const camera = this._activeCam;
+    if (!slot || !camera?.entity || this._viewMode === 'grid' || this._playing) return;
+    // Coalesce Live / camera-tab requests while the first is still signing.
+    const pending = this._pendingLiveMount;
+    if (pending?.camera === camera && pending.slot === slot) return pending.promise;
+    const promise = this._startLiveEngine(slot, camera, this._liveGeneration).finally(() => {
+      if (this._pendingLiveMount?.promise === promise) this._pendingLiveMount = null;
+    });
+    this._pendingLiveMount = { camera, slot, promise };
+    return promise;
+  },
+
+async _startLiveEngine(slot, camera, generation) {
+    const entity = camera.entity;
     // A different camera starts unzoomed; remounting the same camera (Talk,
     // returning from playback, iOS fullscreen recovery) keeps the framing.
     if (this._liveZoomEntity !== entity) { this._liveZoomEntity = entity; this._resetLiveZoom(); }
+    this._closeMse(slot);
     slot.innerHTML = '<div class="ph skel-stream"></div>';
     this._engine = null;
+
+    if (this._config.stream_type === 'mse' && !this._talkSpeaking) {
+      this._mountCameraPlayer(slot, camera, false, true);
+      return;
+    }
 
     // When two-way audio is enabled and a go2rtc source is configured, use the
     // same Frigate-proxied go2rtc WebRTC session for video, camera audio and microphone send.
@@ -4085,29 +4356,17 @@ async _mountEngine() {
         if (this._talkSpeaking && this._talkMicReadyPromise) {
           try { await this._talkMicReadyPromise; } catch (_) {}
         }
+        if (generation !== this._liveGeneration) return;
         await this._mountGo2RTCVideo(this._talkSpeaking ? this._talkMic : null);
         return;
       } catch (e) {
+        if (generation !== this._liveGeneration) return;
         console.warn('[Frigate] go2rtc live provider failed, falling back to HA camera stream', e);
         this._destroyGo2RTCLive();
       }
     }
 
-    const stateObj = this._streamStateObj(entity);
-    if (!stateObj) return;
-    const s = document.createElement('ha-camera-stream');
-    s.hass = this._hass;
-    s.stateObj = stateObj;
-    s.controls = true;
-    s.muted = this._streamMuted;
-    s.style.cssText = 'width:100%;height:100%;display:block';
-    slot.innerHTML = ''; slot.appendChild(s);
-    this._engine = s;
-    // iOS native video fullscreen can interrupt a live WebRTC MediaStream.
-    // Wire the nested HA player as soon as it exists; the helper retries until
-    // ha-camera-stream has created its internal <video> element.
-    this._wireLiveFsNudge(s);
-    this._renderStreamCtrl();
+    this._mountCameraPlayer(slot, camera);
   }
 };
 
@@ -4192,30 +4451,34 @@ _rtcSdpSummary(sdp) {
     return media.join('\n');
   },
 
-_go2rtcEndpoint() {
+_go2rtcEndpoint(camera = this._activeCam) {
     // Browser-side live WebRTC is always routed through the Frigate Home
     // Assistant integration. Never honor a direct go2rtc/Frigate host URL:
     // doing so breaks remote access, SSL/auth setups, HA Companion networking,
     // and multi-instance routing.
-    const discovered=this._cc?.()?.clientId;
-    const clientId = this._activeCam?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
+    const discovered = this._camCache[camera?.entity]?.clientId;
+    const clientId = camera?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
     return `${location.origin.replace(/^http/i,'ws')}/api/frigate/${encodeURIComponent(String(clientId))}/go2rtc/ws/api/ws`;
   },
 
 async _mountGo2RTCVideo(microphoneStream=null) {
+    const generation=this._liveGeneration;
+    const current=()=>generation===this._liveGeneration;
     // A lifecycle/render-triggered remount must inherit the active Talk
     // microphone. Otherwise it can replace a working sendonly peer with a
     // receive-only peer, which is exactly what the iOS diagnostic exposed.
     if (!microphoneStream && this._talkSpeaking && this._talkMic) microphoneStream=this._talkMic;
     if (this._go2rtcMountPromise) {
       try { await this._go2rtcMountPromise; } catch (_) {}
+      if (!current()) return;
       // Reuse the session we just waited for only when it serves the camera
       // that is active now. A second _mountEngine() (e.g. _showLive() while
       // `_engine` is still null during negotiation) has already replaced its
       // <video> with the loading placeholder, so put the live video back;
       // returning the detached element left the card on the placeholder forever.
       const live=this._go2rtcLive;
-      if (live?.pc && live.src===this._talkStreamName() && (!microphoneStream || this._microphoneTransceiver)) {
+      if (live?.pc && live.src===this._talkStreamName() && (!live.endpoint || live.endpoint===this._go2rtcEndpoint()) &&
+          (!microphoneStream || this._microphoneTransceiver)) {
         const slot=this.shadowRoot?.querySelector('#engine');
         if (slot && live.video && live.video.parentNode!==slot) {
           slot.replaceChildren(live.video);
@@ -4235,6 +4498,7 @@ async _mountGo2RTCVideo(microphoneStream=null) {
     // context on Safari/iOS (and can also interrupt desktop autoplay).  The
     // same media element can safely receive the new WebRTC MediaStream after
     // the microphone-enabled peer is negotiated.
+    this._closeMse?.(slot);
     const existingVideo = slot.querySelector('video');
     this._destroyGo2RTCLive(!!existingVideo);
     const video=existingVideo || document.createElement('video');
@@ -4259,34 +4523,17 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 
     const endpoint=this._go2rtcEndpoint(); const src=this._talkStreamName();
     if(!endpoint || !src) throw new Error('Missing go2rtc endpoint or stream');
-    let signedWs;
-    try {
-      signedWs=await this._signFrigateWsUrl(endpoint,src);
-    } catch (e) {
-      throw e;
-    }
-    const wsUrl=signedWs.url;
-    this._rtcDbg('WS CONSTRUCTOR INPUT', {
-      url:this._rtcRedactUrl(wsUrl),
-      endpoint:this._rtcRedactUrl(endpoint),
-      stream:src,
-      authMode:signedWs.authMode,
-      signedPath: signedWs.authMode==='ha_signed_path' ? '[present]' : null,
-      pageOrigin:location.origin,
-      pageProtocol:location.protocol,
-      pageHref:location.href.split('#')[0],
-      sameOrigin:(()=>{try{return new URL(endpoint).origin===location.origin.replace(/^http/i,'ws')}catch(_){return null}})(),
-      cookiesPresent:!!document.cookie,
-      cookieNames:document.cookie ? document.cookie.split(';').map(x=>x.split('=')[0].trim()).filter(Boolean) : []
-    });
     let ws;
     try {
-      ws=new WebSocket(wsUrl);
+      const signedWs=await this._signFrigateWsUrl(endpoint,src);
+      if (!current()) { pc.close(); return; }
+      ws=new WebSocket(signedWs.url);
     } catch (e) {
+      pc.close();
       throw e;
     }
     ws.binaryType='arraybuffer';
-    this._go2rtcLive={video,pc,ws,src,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
+    this._go2rtcLive={video,pc,ws,src,endpoint,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
     video.setAttribute('playsinline','');
     video.setAttribute('webkit-playsinline','');
     // Native AVPlayer fullscreen is unreliable for a video.srcObject WebRTC
@@ -4299,59 +4546,79 @@ async _mountGo2RTCVideo(microphoneStream=null) {
       if(!ev.candidate && ws.readyState===WebSocket.OPEN) ws.send(JSON.stringify({type:'webrtc/candidate',value:''}));
     });
 
-    pc.addEventListener('connectionstatechange',()=>{
-      if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-      if(pc.connectionState==='connected') {
-        const tx=pc.getTransceivers();
-        const tracks=tx.filter(tr=>tr.currentDirection==='recvonly').map(tr=>tr.receiver.track).filter(Boolean);
-        this._rtcDebug.tracks=tracks.map(t=>({kind:t.kind,id:t.id,readyState:t.readyState,muted:t.muted,enabled:t.enabled}));
-        const video2=document.createElement('video');
-        video2.autoplay=true; video2.playsInline=true; video2.muted=true; video2.preload='auto';
-        video2.addEventListener('loadeddata',()=>{
-          if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-          const stream=video2.srcObject; if(!(stream instanceof MediaStream)) { this._rtcDbg('TEMP VIDEO has no MediaStream'); return; }
-          this._go2rtcLive.stream=stream; this._liveAudioAvailable=stream.getAudioTracks().length>0;
-          video.srcObject=stream;
-          video.muted=!this._liveAudioEnabled;
-          video.volume=1;
-          video.setAttribute('playsinline','');
-          video.play().catch(()=>{});
-          if (this._liveAudioEnabled) {
-            // If iOS replaced the media element during Talk startup, retry
-            // playback on the next media-ready tick without introducing a
-            // second audio control.
-            const resumeAudio = () => {
-              if (!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-              try { video.muted=false; video.volume=1; const p=video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
-            };
-            video.addEventListener('canplay', resumeAudio, {once:true});
-            video.addEventListener('loadedmetadata', resumeAudio, {once:true});
-            setTimeout(resumeAudio, 250);
-          }
-          video2.srcObject=null; this._renderStreamCtrl();
-        },{once:true});
-        video2.srcObject=new MediaStream(tracks);
-        video2.play().catch(()=>{});
-      } else if(pc.connectionState==='failed' || pc.connectionState==='disconnected') {
-        pc.close();
-        this._setStatusOverlay('error','Live stream disconnected','Unable to maintain the go2rtc WebRTC connection.',{retry:true,retryHandler:()=>this._mountGo2RTCVideo(this._talkMic)});
+    // A signaling answer alone does not establish a working video path. A
+    // remote dashboard can reach the proxy while the media connection fails.
+    const live = this._go2rtcLive;
+    const fallback = () => {
+      if (!current() || this._go2rtcLive !== live) return;
+      this._unmountEngine();
+      this._mountCameraPlayer(slot, this._activeCam);
+    };
+    const receivedFrame = () => {
+      if (video.videoWidth && video.readyState >= 2) clearTimeout(live.frameTimer);
+    };
+    live.frameTimer = setTimeout(fallback, 15000);
+    live.cleanup = () => {
+      clearTimeout(live.frameTimer);
+      clearTimeout(live.disconnectTimer);
+      video.removeEventListener('loadeddata', receivedFrame);
+      video.removeEventListener('playing', receivedFrame);
+    };
+    video.addEventListener('loadeddata', receivedFrame);
+    video.addEventListener('playing', receivedFrame);
+    pc.addEventListener('connectionstatechange', () => {
+      if (this._go2rtcLive !== live) return;
+      clearTimeout(live.disconnectTimer);
+      if (pc.connectionState === 'failed') return fallback();
+      if (pc.connectionState === 'disconnected') {
+        live.disconnectTimer = setTimeout(fallback, 5000);
+        return;
       }
+      if (pc.connectionState !== 'connected' || live.stream) return;
+      const tracks = pc.getTransceivers()
+        .filter(tr => ['recvonly', 'sendrecv'].includes(tr.currentDirection))
+        .map(tr => tr.receiver.track).filter(Boolean);
+      if (!tracks.some(t => t.kind === 'video')) return fallback();
+      // Attach directly to the visible element. Some browsers never dispatch
+      // loadeddata on the detached staging video used by earlier versions.
+      live.stream = new MediaStream(tracks);
+      this._liveAudioAvailable = live.stream.getAudioTracks().length > 0;
+      video.srcObject = live.stream;
+      video.muted = !this._liveAudioEnabled;
+      video.play().catch(() => {
+        if (this._go2rtcLive !== live || video.muted) return;
+        video.muted = true;
+        video.play().catch(() => {});
+      });
+      this._renderStreamCtrl();
     });
 
     let remoteDescriptionSet=false; const pendingCandidates=[];
     let answerResolve,answerReject; const answerPromise=new Promise((resolve,reject)=>{answerResolve=resolve;answerReject=reject;});
+    live.cancel = () => answerReject(new Error('Live session replaced'));
     ws.addEventListener('message',async ev=>{
-      if(typeof ev.data!=='string') return;
+      if(this._go2rtcLive!==live || typeof ev.data!=='string') return;
       try { const msg=JSON.parse(ev.data);
         if(msg.type==='webrtc/candidate') { if(!msg.value) {this._rtcDbg('remote ICE end'); return;} const candidate={candidate:msg.value,sdpMid:'0'}; this._rtcDebug.candidates.push({direction:'in',candidate}); if(remoteDescriptionSet){try{await pc.addIceCandidate(candidate);this._rtcDbg('remote ICE added');}catch(e){this._rtcDbg('remote ICE add FAILED',e);}} else pendingCandidates.push(candidate); }
         else if(msg.type==='webrtc/answer') { this._rtcDebug.answer=this._rtcSdpSummary(msg.value); try{await pc.setRemoteDescription({type:'answer',sdp:msg.value}); this._rtcDbg('remote description set',{type:pc.remoteDescription?.type,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,kind:t.receiver.track?.kind,track:t.receiver.track?.id,senderKind:t.sender.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); remoteDescriptionSet=true; while(pendingCandidates.length){const c=pendingCandidates.shift(); try{await pc.addIceCandidate(c);this._rtcDbg('queued ICE added');}catch(e){this._rtcDbg('queued ICE FAILED',e);}} answerResolve();}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('setRemoteDescription FAILED',e);answerReject(e);} }
         else if(msg.type==='error') {this._rtcDebug.errors.push({go2rtc:msg.value}); this._rtcDbg('GO2RTC ERROR',msg.value); answerReject(new Error(msg.value||'go2rtc signaling error'));}
       } catch(e){ console.warn('[Frigate] go2rtc signaling message',e); }
     });
-    ws.addEventListener('open',async()=>{try{this._rtcDbg('WS OPEN',{url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode,readyState:ws.readyState,readyStateName:'OPEN',elapsedMs:Math.round(performance.now()-((this._rtcDebug?.started||Date.now())))}); const offer=await pc.createOffer(); this._rtcDebug.offer=this._rtcSdpSummary(offer.sdp); this._rtcDbg('OFFER CREATED',{sdpSummary:this._rtcDebug.offer,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,senderKind:t.sender.track?.kind,receiverKind:t.receiver.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); await pc.setLocalDescription(offer); this._rtcDbg('LOCAL DESCRIPTION SET',{signalingState:pc.signalingState,iceGatheringState:pc.iceGatheringState}); if(ws.readyState!==WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer'); ws.send(JSON.stringify({type:'webrtc/offer',value:offer.sdp})); this._rtcDbg('OFFER SENT');}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('OFFER FAILED',e); answerReject(e);}}, {once:true});
-    ws.addEventListener('error',(e)=>{this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('WS ERROR',{eventType:e?.type,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});answerReject(new Error('Unable to connect to go2rtc'));},{once:true});
-    ws.addEventListener('close',(e)=>{this._rtcDbg('WS CLOSE',{code:e.code,reason:e.reason,wasClean:e.wasClean,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});if(this._go2rtcLive?.pc===pc && pc.connectionState!=='connected') answerReject(new Error('go2rtc WebSocket closed during negotiation'));},{once:true});
-    try { await Promise.race([answerPromise,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Timed out waiting for go2rtc WebRTC answer')),10000))]); this._rtcDbg('NEGOTIATION ANSWER RECEIVED'); } catch(e) { this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('NEGOTIATION FAILED/TIMEOUT',e); throw e; }
+    ws.addEventListener('open', async () => {
+      if (this._go2rtcLive !== live) return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer');
+        ws.send(JSON.stringify({type:'webrtc/offer', value:offer.sdp}));
+      } catch (e) { answerReject(e); }
+    }, {once:true});
+    ws.addEventListener('error', () => answerReject(new Error('Unable to connect to go2rtc')), {once:true});
+    ws.addEventListener('close', () => answerReject(new Error('go2rtc WebSocket closed during negotiation')), {once:true});
+    const timeout = setTimeout(() => answerReject(new Error('Timed out waiting for go2rtc WebRTC answer')), 10000);
+    try { await answerPromise; }
+    finally { clearTimeout(timeout); }
+    if (this._go2rtcLive !== live) return;
     this._wireLiveFsNudge(video);
     this._renderStreamCtrl(); return video;
     };
@@ -4363,6 +4630,9 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 _destroyGo2RTCLive(preserveVideo=false) {
     const live=this._go2rtcLive;
     this._go2rtcLive=null;
+    live?.cleanup?.();
+    live?.cancel?.();
+    this._microphoneTransceiver = null;
     this._liveAudioAvailable=false;
     if(live?.ws){try{live.ws.close();}catch(_){}}
     if(live?.pc){try{live.pc.close();}catch(_){}}
@@ -4392,6 +4662,7 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       return;
     }
     this._watchAutoAspectMedia(vid);
+    this._applyLiveFit?.();
     this._applyLiveFit?.();
     if(vid._frigateLiveFsCleanup) return;
 
@@ -4472,12 +4743,22 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       }
     };
 
+    const syncAudio = () => {
+      if (this._engine !== engineEl || this._playing) return;
+      const enabled = !vid.muted && vid.volume > 0;
+      if (this._liveAudioEnabled === enabled) return;
+      this._liveAudioEnabled = enabled;
+      if (engineEl !== vid) engineEl.muted = !enabled;
+      this._renderStreamCtrl();
+    };
+    vid.addEventListener('volumechange', syncAudio);
     vid.addEventListener('webkitbeginfullscreen',onBegin);
     vid.addEventListener('webkitendfullscreen',onEnd);
     vid.addEventListener('webkitpresentationmodechanged',onPresentation);
     vid.addEventListener('pause',onPause);
 
     const cleanup=()=>{
+      vid.removeEventListener('volumechange', syncAudio);
       vid.removeEventListener('webkitbeginfullscreen',onBegin);
       vid.removeEventListener('webkitendfullscreen',onEnd);
       vid.removeEventListener('webkitpresentationmodechanged',onPresentation);
@@ -4606,27 +4887,21 @@ function shouldShowFullscreenButton({isLive=false,inGrid=false,isIOS=false}={}) 
 }
 
 const liveViewMethods = {
-async _mountGrid() {
+async _mountGrid({ live = true } = {}) {
     const grid = this.shadowRoot.querySelector('#cam-grid'); if (!grid) return;
     const n = this._config.cameras.length;
     const slots = n === 3 ? 4 : n;   // 3 cams → 4 slots, last is placeholder
     grid.className = `cam-grid cams-${n}`;
-    grid.innerHTML = '';
+    this._clearGrid();
     for (let i = 0; i < slots; i++) {
       const slot = document.createElement('div');
       const isPlaceholder = i >= n;
+      if (isPlaceholder) slot.setAttribute('data-grid-filler', '');
       slot.className = `grid-slot${isPlaceholder ? ' placeholder' : ''}`;
       if (!isPlaceholder) {
         const c = this._config.cameras[i];
         const name = cap(camDisplayName(c));
-        // stream
-        const stateObj = this._streamStateObj(c.entity);
-        if (stateObj) {
-          const s = document.createElement('ha-camera-stream');
-          s.hass = this._hass; s.stateObj = stateObj; s.controls = false; s.muted = true;
-          s.style.cssText = 'width:100%;height:100%;display:block;pointer-events:none';
-          slot.appendChild(s);
-        }
+        if (live) this._mountCameraPlayer(slot, c, true, this._config.stream_type === 'mse');
         // label
         const lbl = document.createElement('div');
         lbl.className = 'grid-label'; lbl.textContent = name;
@@ -4728,10 +5003,21 @@ _cameraIsOffline() {
   },
 
 _toggleLiveAudio() {
-    const video = this._go2rtcLive?.video || this._findVideo?.(this._engine);
-    if (!video) return;
-
+    const engine = this._engine;
+    const video = this._go2rtcLive?.video || this._findVideo?.(engine);
+    const haPlayer = engine?.localName === 'ha-camera-stream';
+    if (!video && !haPlayer) return;
     this._liveAudioEnabled = !this._liveAudioEnabled;
+    if (haPlayer) {
+      engine.muted = !this._liveAudioEnabled;
+      // Older HA WebRTC players discard audio tracks received while muted.
+      // Recreate only that player on the unmute gesture. HLS and streams
+      // that already have audio can continue without reconnecting.
+      if (this._liveAudioEnabled && (!video || video.srcObject?.getAudioTracks?.().length === 0)) {
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+        return;
+      }
+    }
     try {
       video.muted = !this._liveAudioEnabled;
       video.volume = 1;
@@ -4755,9 +5041,9 @@ _renderStreamCtrl() {
     const connected = !!this._talkConnected;
     const talkLbl = (speaking || connected) ? 'End two-way audio' : 'Start two-way audio';
     const isLive = !this._playing && this.shadowRoot.querySelector('#viewer')?.style.display !== 'flex';
-    const liveVideo = this._go2rtcLive?.video || null;
+    const liveVideo = this._go2rtcLive?.video || this._engine;
     const liveHasAudio = Boolean(
-      this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
+      (!this._go2rtcLive && this._engine) || this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
     );
     const audioLabel = this._liveAudioEnabled ? 'Mute live audio' : 'Unmute live audio';
     const audioBtn = (isLive && !inGrid && liveVideo && liveHasAudio)
@@ -4812,7 +5098,8 @@ _renderStreamCtrl() {
 
 _setViewMode(mode, options={}) {
     const mountEngine = options?.mountEngine !== false;
-    if (mode === 'grid') this._stopTalk(); // no talk button/target in grid view
+    if (mode === 'grid') this._unmountEngine();
+    else if (this._viewMode === 'grid') this._clearGrid();
     this._viewMode = mode;
     const card = this.shadowRoot.querySelector('.card');
     if (card) card.classList.toggle('grid-mode', mode === 'grid');
@@ -4846,7 +5133,9 @@ _setViewMode(mode, options={}) {
 async _switchCamera(idx) {
     if (idx === this._activeCamIdx && this._viewMode === 'single') return;
     this._downloadRange=null;
-    this._stopTalk(); // talk session is bound to the previous camera's go2rtc stream
+    // Cancel the previous provider before changing the active camera. Ending
+    // Talk here must not reconnect the old camera in the background.
+    this._unmountEngine?.();
     // Capture the Multiview exit before changing camera state. We defer the
     // presentation change until the selected camera is active so entering
     // single view cannot start a stale mount for the previously active camera.
@@ -4864,6 +5153,7 @@ async _switchCamera(idx) {
     const newEnt = this._activeCam?.entity;
     if (!this._camCache[newEnt]) this._camCache[newEnt] = mkCamState();
     if (!this._camCache[newEnt].discovered) await this._discoverOne(newEnt);
+    if (this._activeCamIdx !== idx) return;
     this._applyCardStyle();
     this._loadFrigateFilterMetadata();
     const cached = this._camCache[newEnt];
@@ -4914,7 +5204,7 @@ _toggleRotate() {
  *   zoomed (at 1x it scrolls the page as before); double-tap toggles zoom.
  * - desktop: trackpad pinch / Ctrl+wheel zooms around the cursor (Safari via
  *   gesture events); mouse drag pans while zoomed.
- * - the "N× ✕" pill resets to 1x. Switching camera or opening playback resets.
+ * - the "N× ✕" pill resets to 1x. Switching cameras resets the zoom.
  *
  * Methods are composed onto SightlineCard.prototype.
  */
@@ -5010,6 +5300,8 @@ _liveZoomTargetOk(wrap, target) {
 _setupLiveZoom() {
     const wrap = this.shadowRoot?.querySelector('#eng-wrap');
     if (!wrap || wrap._liveZoomWired) return;
+    if (!this._liveZoomEnabled()) { this._resetLiveZoom(); return; }
+    wrap.classList.add('live-zoom-enabled');
     wrap._liveZoomWired = true;
 
     if (!wrap.querySelector('#live-zoom-reset')) {
@@ -5089,7 +5381,15 @@ _setupLiveZoom() {
     const endTouch = (e) => {
       const g = this._liveZoomGesture;
       if (!g) return;
-      if (e.touches.length > 0) { beginTouch(e); return; } // pinch → pan hand-off
+      if (g.kind === 'pinch' || (g.moved && g.view.scale > 1)) {
+        suppressClick();
+        lastTap = null;
+      }
+      if (e.touches.length > 0 && e.type !== 'touchcancel') {
+        beginTouch(e);
+        this._liveZoomGesture.moved = true;
+        return;
+      }
       this._liveZoomGesture = null;
       if (e.type !== 'touchend' || g.kind !== 'pan' || g.moved || Date.now() - g.t0 > LIVE_ZOOM_TAP_MS) {
         lastTap = null;
@@ -5156,9 +5456,13 @@ _setupLiveZoom() {
       const up = () => {
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
+        window.removeEventListener('blur', up);
+        this._liveZoomDragCleanup = null;
         wrap.classList.remove('live-zoom-dragging');
         if (moved) suppressClick();
       };
+      this._liveZoomDragCleanup = up;
+      window.addEventListener('blur', up);
       window.addEventListener('mousemove', move);
       window.addEventListener('mouseup', up);
     });
@@ -5262,15 +5566,14 @@ _setupLiveFit() {
     if (!wrap || wrap._liveFitWired) return;
     wrap._liveFitWired = true;
     this._liveFitMinPx = -1; // force the first pass to write the new element
-    if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => this._applyLiveFit());
-      ro.observe(wrap);
-      wrap._liveFitObserver = ro;
-    }
-    if (!this._liveFitFsBound) {
-      this._liveFitFsBound = true;
-      if (typeof document !== 'undefined') document.addEventListener('fullscreenchange', () => this._applyLiveFit());
-    }
+    const update = () => this._applyLiveFit();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    ro?.observe(wrap);
+    document.addEventListener('fullscreenchange', update);
+    this._liveFitCleanup = () => {
+      ro?.disconnect();
+      document.removeEventListener('fullscreenchange', update);
+    };
     this._applyLiveFit();
   },
 };
@@ -5300,9 +5603,9 @@ const liveMethods = mergeMethodGroups(
  * stable so existing card behavior and tests remain unchanged.
  */
 const talkControlMethods = {
-_talkStreamName() {
-    const cam = this._activeCam; if (!cam) return null;
-    return cam.go2rtc_stream || this._cc().cam || (cam.entity ? String(cam.entity).split('.').pop() : null) || null;
+_talkStreamName(cam = this._activeCam) {
+    if (!cam) return null;
+    return cam.go2rtc_stream || this._camCache[cam.entity]?.cam || cam.entity?.replace(/^camera\./, '') || null;
   },
 
 async _toggleTalk() {
@@ -5319,7 +5622,13 @@ async _toggleTalk() {
     if (this._talkSpeaking) { await this._stopTalk(); return; }
     this._talkSpeaking=true; this._talkState='connecting'; this._micDesiredMute=false;
     this._wireTalkButton();
+    const generation = this._liveGeneration;
     this._startTalk().catch(err=>{
+      if (generation !== this._liveGeneration) return;
+      if (this._talkMic) {
+        this._stopTalk(false);
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+      }
       console.warn('[Frigate] talk start failed',err);
       this._talkSpeaking=false; this._talkConnected=false; this._talkState='error';
       this._wireTalkButton(); this._renderStreamCtrl();
@@ -5574,7 +5883,7 @@ _disconnectMic() {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     if(this._talkMic){try{this._talkMic.getTracks().forEach(t=>t.stop());}catch(_){} this._talkMic=null;}
     if(this._go2rtcLive && !this._playing && this._viewMode !== 'grid') {
-      this._mountGo2RTCVideo(null).catch(e=>console.warn('[Frigate] go2rtc microphone disconnect reconnect failed',e));
+      this._stopTalk();
     }
   }
 };
@@ -5595,6 +5904,10 @@ async _startTalk() {
     let mic;
     try {
       mic = await micPromise;
+      if (this._talkMicReadyPromise !== micPromise || !this._talkSpeaking) {
+        mic.getTracks().forEach(track => track.stop());
+        return;
+      }
       this._microphonePresent = !!mic?.getAudioTracks?.().length;
       this._micForbidden = false;
     } catch (err) {
@@ -5629,6 +5942,7 @@ async _startTalk() {
     // present before createOffer(). We do the same instead of renegotiating an
     // already-established peer connection.
     await this._mountGo2RTCVideo(mic);
+    if (this._talkMic !== mic || !this._go2rtcLive?.pc) return;
     this._talkPC=this._go2rtcLive?.pc||null; this._talkWS=this._go2rtcLive?.ws||null; this._talkUsingLivePC=true;
     this._talkConnected=true; this._talkState='connected';
     this._renderStreamCtrl(); this._startTalkWaveform();
@@ -5658,7 +5972,7 @@ async _waitForPeerUsable(pc, timeout=7000) {
     });
   },
 
-async _stopTalk() {
+async _stopTalk(restoreLive = true) {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     this._stopTalkWaveform();
     this._talkSpeaking=false; this._talkConnected=false; this._talkState='idle';
@@ -5672,12 +5986,13 @@ async _stopTalk() {
     this._talkPC=null; this._talkWS=null; this._talkUsingLivePC=false; this._talkSender=null;
     this._renderStreamCtrl();
 
-    // Re-establish ordinary receive-only live video after ending talkback.
-    // This is a separate negotiation and therefore cannot inherit the
-    // sendonly microphone transceiver from the previous session.
-    if(this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio && this._talkStreamName()) {
-      try { await this._mountGo2RTCVideo(null); }
-      catch(e) { console.warn('[Frigate] live restore after talkback failed',e); }
+    // Only an explicit end of Talk restores a stream. Camera switches,
+    // recording playback and card teardown own their next mount.
+    if (restoreLive && this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio) {
+      ++this._liveGeneration;
+      this._pendingLiveMount = null;
+      this._go2rtcMountPromise = null;
+      await this._mountEngine();
     }
   }
 };
@@ -7282,6 +7597,7 @@ async _openInGridSlot(id) {
     const slots = grid?.querySelectorAll('.grid-slot:not(.placeholder)');
     const slot = slots?.[camIdx < 0 ? 0 : camIdx];
     if (!slot) { this._open(id); return; } // fallback to single view
+    this._closeMse(slot);
 
     const isSnap = this._tab === 'snapshot' || (!ev.has_clip && ev.has_snapshot);
     const camName = escapeHtml(cap((ev.camera||'').replace(/_/g,' ')));
@@ -7303,7 +7619,7 @@ async _openInGridSlot(id) {
       player.style.cssText = 'width:100%;height:100%;display:block;background:#000';
       slot.appendChild(player);
       const label = document.createElement('div');
-      label.className = 'grid-label'; label.textContent = camName;
+      label.className = 'grid-label'; label.textContent = cap((ev.camera||'').replace(/_/g,' '));
       slot.appendChild(label);
       const close = document.createElement('button');
       close.className = 'grid-close-btn'; close.dataset.restoreSlot = String(camIdx);
@@ -7422,7 +7738,7 @@ _showLive() {
     // causes visible reconnects and is especially fragile on iOS.
     // When a tab with Live hidden is about to load its paused home item, do not
     // start (and immediately tear down) a live stream in between.
-    if(this._suppressLiveMount) return;
+    if(this._suppressLiveMount || this._viewMode==='grid') return;
     if(!this._engine){ this._mountEngine(); }
     else if(wasPlaying){ this._engine.style.display='block'; }
   },
@@ -10243,7 +10559,7 @@ _timelineClusterAnchor(cluster, start, end) {
   },
 
 _timelineVisualGroups(items, span, trackPx) {
-    const px=Math.max(320,Number(trackPx)||420);
+    const px=Math.max(1,Number(trackPx)||420);
     const secondsPerPx=Math.max(.001,Number(span)||1)/px;
     const desiredSeparationPx=Math.max(24,Math.min(36,px*.065));
     const configuredMax=Math.max(0,Number(this._config?.timeline?.visual_cluster_max_seconds ?? 60));
@@ -11432,7 +11748,7 @@ const multiviewControllerMethods = {
     if(!grid)return;
     grid.style.display='';
     grid.style.position='relative';
-    await this._mountGrid();
+    await this._mountGrid({live:false});
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
 
     const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
@@ -11492,7 +11808,11 @@ const multiviewControllerMethods = {
   },
 
   _setViewMode(mode, options={}) {
-    if(mode!=='grid'&&this._multiPlaybackSession)this._cancelMultiRecordingPlayback();
+    if (mode !== 'grid' && this._multiPlaybackSession) {
+      this._cancelMultiRecordingPlayback();
+      this._playing = null;
+      this._playbackReturnViewMode = null;
+    }
     return liveMethods._setViewMode.call(this,mode,options);
   }
 };
@@ -11852,6 +12172,9 @@ const responsiveUxMethods = {
     card.classList.toggle('mobile',mobile);
     card.classList.toggle('dashboard-split',split);
     card.classList.toggle('workstation',workstation);
+    // Resize the same tiles so changing orientation keeps the streams and clock.
+    card.classList.toggle('grid-stacked', this._config?.grid_columns === 1 ||
+      (this._config?.stack_on_mobile !== false && w > 0 && w < 500));
 
     const galleryOpen=!!this._galleryMode;
     const timelineEnabled=this._config?.timeline?.enabled!==false;
@@ -12169,6 +12492,7 @@ const playbackLayoutMethods = {
 
     if(returnToGrid) {
       workspace.card?.classList.add('playback-fullcard');
+      this._clearGrid?.();
       saveStyle(workspace.card,'playbackColumnHeight','--workspace-column-h');
       saveStyle(workspace.layout,'playbackDisplay','display');
       saveStyle(workspace.layout,'playbackGridColumns','grid-template-columns');
@@ -12293,8 +12617,11 @@ class SightlineCard extends HTMLElement {
     return document.createElement(`${CARD_TAG}-editor`);
   }
 
-  static getStubConfig() {
-    return { camera_entity: 'camera.front_door' };
+  static getStubConfig(hass) {
+    const camera = Object.values(hass?.states || {}).find(state =>
+      state.entity_id?.startsWith('camera.') && state.attributes?.camera_name &&
+      (state.attributes.client_id || state.attributes.mqtt_client_id));
+    return camera ? { camera_entity: camera.entity_id } : {};
   }
 }
 
@@ -12443,7 +12770,7 @@ _render() {
       ? this._config.cameras
       : (this._config?.camera_entity ? [{ entity: this._config.camera_entity, name: this._config?.title || '' }] : [{ entity: '', name: '' }]);
 
-    const esc=(v)=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const esc=escapeHtml;
     const opts = (sel) => entityList.map(e => `<option value="${esc(e)}" ${e===sel?'selected':''}>${esc(this._entityOptionLabel(e))}</option>`).join('');
 
     const camRows = cams.map((c,i) => `
@@ -12515,7 +12842,7 @@ _render() {
       .ed-wrap details.config-group,.ed-wrap .section{color:var(--ed-text)!important;}
       .ed-wrap input:disabled,.ed-wrap select:disabled{opacity:.48;cursor:not-allowed;}
       .chk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
-    
+
 </style>
     <div class="ed-wrap ${editorDark?'dark':''}">
       <div>
@@ -12574,6 +12901,15 @@ _render() {
         </div>
         ${usableCamCount<2?'<small class="mini-help">Multiview becomes available when at least two camera entities are configured.</small>':''}
         <div style="margin-top:8px">
+          <label class="chk-lbl"><input type="checkbox" id="stack_on_mobile" ${this._config?.stack_on_mobile!==false?'checked':''}> Stack cameras on narrow cards</label>
+          <label><span class="field-label">Multiview columns</span>
+            <select id="grid_columns" class="tf">
+              <option value="2" ${Number(this._config?.grid_columns)!==1?'selected':''}>Two</option>
+              <option value="1" ${Number(this._config?.grid_columns)===1?'selected':''}>One on all screens</option>
+            </select>
+          </label>
+        </div>
+        <div style="margin-top:8px">
           <label class="chk-lbl"><input type="checkbox" name="rotate_on_load" id="rotate_on_load" ${rotateOnLoad?'checked':''} ${usableCamCount<2?'disabled':''}> Auto-rotate on load</label>
         </div>
         <div style="margin-top:6px">
@@ -12606,8 +12942,9 @@ _render() {
         <div class="radio-row" style="margin-bottom:8px">
           <label class="radio-lbl"><input type="radio" name="stream_type" value="webrtc" ${(this._config?.stream_type||'webrtc')==='webrtc'?'checked':''}> WebRTC</label>
           <label class="radio-lbl"><input type="radio" name="stream_type" value="hls" ${this._config?.stream_type==='hls'?'checked':''}> HLS</label>
+          <label class="radio-lbl"><input type="radio" name="stream_type" value="mse" ${this._config?.stream_type==='mse'?'checked':''}> MSE (go2rtc)</label>
         </div>
-        <small style="color:#6b7280;font-size:11px">WebRTC needs a backend that supports it (go2rtc bundled in Frigate 0.13+, or RTSPtoWebRTC). If a stream won't start, switch back to HLS.</small>
+        <small style="color:#6b7280;font-size:11px">MSE uses go2rtc through the Frigate integration and falls back to the Home Assistant camera. Talk temporarily uses WebRTC.</small>
 
         <div style="margin-top:10px">
           <label class="chk-lbl">
@@ -12807,6 +13144,8 @@ _u() {
     // default view
     const dv = this.querySelector('input[name="default_view"]:checked')?.value || 'single';
     c.default_view = (dv==='multiview' && cams.length>1) ? 'multiview' : 'single';
+    c.stack_on_mobile = this.querySelector('#stack_on_mobile')?.checked !== false;
+    c.grid_columns = g('grid_columns') === '1' ? 1 : 2;
     // rotate on load only has meaning with multiple configured cameras
     c.rotate_on_load = cams.length>1 && this.querySelector('#rotate_on_load')?.checked === true;
     // hidden tabs
@@ -12816,7 +13155,8 @@ _u() {
     const sh = this.querySelector('#stream_height')?.value;
     c.stream_height = sh ? Math.max(20,Math.min(100,Number(sh))) : null;
     // live stream: protocol, resizable, aspect ratio
-    c.stream_type = this.querySelector('input[name="stream_type"]:checked')?.value === 'hls' ? 'hls' : 'webrtc';
+    const streamType = this.querySelector('input[name="stream_type"]:checked')?.value;
+    c.stream_type = ['hls','mse'].includes(streamType) ? streamType : 'webrtc';
     c.stream_resizable = this.querySelector('#stream_resizable')?.checked === true;
     c.live_zoom = this.querySelector('#live_zoom')?.checked !== false;
     c.live_fill_width = this.querySelector('#live_fill_width')?.checked !== false;

@@ -1,6 +1,6 @@
 /** Render the visual editor form and bind its local controls. */
 import { DEFAULT_ROTATE_S } from '../constants.js';
-import { cap } from '../helpers.js';
+import { cap, escapeHtml } from '../helpers.js';
 
 export const editorRenderMethods = {
 _render() {
@@ -12,7 +12,7 @@ _render() {
       ? this._config.cameras
       : (this._config?.camera_entity ? [{ entity: this._config.camera_entity, name: this._config?.title || '' }] : [{ entity: '', name: '' }]);
 
-    const esc=(v)=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const esc=escapeHtml;
     const opts = (sel) => entityList.map(e => `<option value="${esc(e)}" ${e===sel?'selected':''}>${esc(this._entityOptionLabel(e))}</option>`).join('');
 
     const camRows = cams.map((c,i) => `
@@ -84,7 +84,7 @@ _render() {
       .ed-wrap details.config-group,.ed-wrap .section{color:var(--ed-text)!important;}
       .ed-wrap input:disabled,.ed-wrap select:disabled{opacity:.48;cursor:not-allowed;}
       .chk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
-    
+
 </style>
     <div class="ed-wrap ${editorDark?'dark':''}">
       <div>
@@ -143,6 +143,15 @@ _render() {
         </div>
         ${usableCamCount<2?'<small class="mini-help">Multiview becomes available when at least two camera entities are configured.</small>':''}
         <div style="margin-top:8px">
+          <label class="chk-lbl"><input type="checkbox" id="stack_on_mobile" ${this._config?.stack_on_mobile!==false?'checked':''}> Stack cameras on narrow cards</label>
+          <label><span class="field-label">Multiview columns</span>
+            <select id="grid_columns" class="tf">
+              <option value="2" ${Number(this._config?.grid_columns)!==1?'selected':''}>Two</option>
+              <option value="1" ${Number(this._config?.grid_columns)===1?'selected':''}>One on all screens</option>
+            </select>
+          </label>
+        </div>
+        <div style="margin-top:8px">
           <label class="chk-lbl"><input type="checkbox" name="rotate_on_load" id="rotate_on_load" ${rotateOnLoad?'checked':''} ${usableCamCount<2?'disabled':''}> Auto-rotate on load</label>
         </div>
         <div style="margin-top:6px">
@@ -175,8 +184,9 @@ _render() {
         <div class="radio-row" style="margin-bottom:8px">
           <label class="radio-lbl"><input type="radio" name="stream_type" value="webrtc" ${(this._config?.stream_type||'webrtc')==='webrtc'?'checked':''}> WebRTC</label>
           <label class="radio-lbl"><input type="radio" name="stream_type" value="hls" ${this._config?.stream_type==='hls'?'checked':''}> HLS</label>
+          <label class="radio-lbl"><input type="radio" name="stream_type" value="mse" ${this._config?.stream_type==='mse'?'checked':''}> MSE (go2rtc)</label>
         </div>
-        <small style="color:#6b7280;font-size:11px">WebRTC needs a backend that supports it (go2rtc bundled in Frigate 0.13+, or RTSPtoWebRTC). If a stream won't start, switch back to HLS.</small>
+        <small style="color:#6b7280;font-size:11px">MSE uses go2rtc through the Frigate integration and falls back to the Home Assistant camera. Talk temporarily uses WebRTC.</small>
 
         <div style="margin-top:10px">
           <label class="chk-lbl">

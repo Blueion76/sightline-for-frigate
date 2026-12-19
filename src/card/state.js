@@ -10,6 +10,8 @@ export function initializeCardState(card) {
   card._hass = null;
   card._config = null;
   card._started = false;
+  card._startSequence = 0;
+  card._resumeOnConnect = false;
   card._unsub = null;
 
   // Camera selection and per-camera caches.
@@ -101,7 +103,8 @@ export function initializeCardState(card) {
 
   // Live video / fullscreen state.
   card._engine = null;
-  card._streamMuted = true;
+  card._liveGeneration = 0;
+  card._pendingLiveMount = null;
   card._go2rtcMountPromise = null;
   card._go2rtcLive = null;
   card._liveAudioEnabled = false;
@@ -118,7 +121,7 @@ export function initializeCardState(card) {
 
   // Live fill-width sizing (see live/fit.js).
   card._liveFitMinPx = 0;
-  card._liveFitFsBound = false;
+  card._liveFitCleanup = null;
   card._rtcDebug = { answer: '', candidates: [], tracks: [], errors: [] };
 
   // Two-way audio / microphone state.

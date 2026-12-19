@@ -78,30 +78,34 @@ _rtcSdpSummary(sdp) {
     return media.join('\n');
   },
 
-_go2rtcEndpoint() {
+_go2rtcEndpoint(camera = this._activeCam) {
     // Browser-side live WebRTC is always routed through the Frigate Home
     // Assistant integration. Never honor a direct go2rtc/Frigate host URL:
     // doing so breaks remote access, SSL/auth setups, HA Companion networking,
     // and multi-instance routing.
-    const discovered=this._cc?.()?.clientId;
-    const clientId = this._activeCam?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
+    const discovered = this._camCache[camera?.entity]?.clientId;
+    const clientId = camera?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
     return `${location.origin.replace(/^http/i,'ws')}/api/frigate/${encodeURIComponent(String(clientId))}/go2rtc/ws/api/ws`;
   },
 
 async _mountGo2RTCVideo(microphoneStream=null) {
+    const generation=this._liveGeneration;
+    const current=()=>generation===this._liveGeneration;
     // A lifecycle/render-triggered remount must inherit the active Talk
     // microphone. Otherwise it can replace a working sendonly peer with a
     // receive-only peer, which is exactly what the iOS diagnostic exposed.
     if (!microphoneStream && this._talkSpeaking && this._talkMic) microphoneStream=this._talkMic;
     if (this._go2rtcMountPromise) {
       try { await this._go2rtcMountPromise; } catch (_) {}
+      if (!current()) return;
       // Reuse the session we just waited for only when it serves the camera
       // that is active now. A second _mountEngine() (e.g. _showLive() while
       // `_engine` is still null during negotiation) has already replaced its
       // <video> with the loading placeholder, so put the live video back;
       // returning the detached element left the card on the placeholder forever.
       const live=this._go2rtcLive;
-      if (live?.pc && live.src===this._talkStreamName() && (!microphoneStream || this._microphoneTransceiver)) {
+      if (live?.pc && live.src===this._talkStreamName() && (!live.endpoint || live.endpoint===this._go2rtcEndpoint()) &&
+          (!microphoneStream || this._microphoneTransceiver)) {
         const slot=this.shadowRoot?.querySelector('#engine');
         if (slot && live.video && live.video.parentNode!==slot) {
           slot.replaceChildren(live.video);
@@ -121,6 +125,7 @@ async _mountGo2RTCVideo(microphoneStream=null) {
     // context on Safari/iOS (and can also interrupt desktop autoplay).  The
     // same media element can safely receive the new WebRTC MediaStream after
     // the microphone-enabled peer is negotiated.
+    this._closeMse?.(slot);
     const existingVideo = slot.querySelector('video');
     this._destroyGo2RTCLive(!!existingVideo);
     const video=existingVideo || document.createElement('video');
@@ -145,34 +150,17 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 
     const endpoint=this._go2rtcEndpoint(); const src=this._talkStreamName();
     if(!endpoint || !src) throw new Error('Missing go2rtc endpoint or stream');
-    let signedWs;
-    try {
-      signedWs=await this._signFrigateWsUrl(endpoint,src);
-    } catch (e) {
-      throw e;
-    }
-    const wsUrl=signedWs.url;
-    this._rtcDbg('WS CONSTRUCTOR INPUT', {
-      url:this._rtcRedactUrl(wsUrl),
-      endpoint:this._rtcRedactUrl(endpoint),
-      stream:src,
-      authMode:signedWs.authMode,
-      signedPath: signedWs.authMode==='ha_signed_path' ? '[present]' : null,
-      pageOrigin:location.origin,
-      pageProtocol:location.protocol,
-      pageHref:location.href.split('#')[0],
-      sameOrigin:(()=>{try{return new URL(endpoint).origin===location.origin.replace(/^http/i,'ws')}catch(_){return null}})(),
-      cookiesPresent:!!document.cookie,
-      cookieNames:document.cookie ? document.cookie.split(';').map(x=>x.split('=')[0].trim()).filter(Boolean) : []
-    });
     let ws;
     try {
-      ws=new WebSocket(wsUrl);
+      const signedWs=await this._signFrigateWsUrl(endpoint,src);
+      if (!current()) { pc.close(); return; }
+      ws=new WebSocket(signedWs.url);
     } catch (e) {
+      pc.close();
       throw e;
     }
     ws.binaryType='arraybuffer';
-    this._go2rtcLive={video,pc,ws,src,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
+    this._go2rtcLive={video,pc,ws,src,endpoint,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
     video.setAttribute('playsinline','');
     video.setAttribute('webkit-playsinline','');
     // Native AVPlayer fullscreen is unreliable for a video.srcObject WebRTC
@@ -185,59 +173,79 @@ async _mountGo2RTCVideo(microphoneStream=null) {
       if(!ev.candidate && ws.readyState===WebSocket.OPEN) ws.send(JSON.stringify({type:'webrtc/candidate',value:''}));
     });
 
-    pc.addEventListener('connectionstatechange',()=>{
-      if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-      if(pc.connectionState==='connected') {
-        const tx=pc.getTransceivers();
-        const tracks=tx.filter(tr=>tr.currentDirection==='recvonly').map(tr=>tr.receiver.track).filter(Boolean);
-        this._rtcDebug.tracks=tracks.map(t=>({kind:t.kind,id:t.id,readyState:t.readyState,muted:t.muted,enabled:t.enabled}));
-        const video2=document.createElement('video');
-        video2.autoplay=true; video2.playsInline=true; video2.muted=true; video2.preload='auto';
-        video2.addEventListener('loadeddata',()=>{
-          if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-          const stream=video2.srcObject; if(!(stream instanceof MediaStream)) { this._rtcDbg('TEMP VIDEO has no MediaStream'); return; }
-          this._go2rtcLive.stream=stream; this._liveAudioAvailable=stream.getAudioTracks().length>0;
-          video.srcObject=stream;
-          video.muted=!this._liveAudioEnabled;
-          video.volume=1;
-          video.setAttribute('playsinline','');
-          video.play().catch(()=>{});
-          if (this._liveAudioEnabled) {
-            // If iOS replaced the media element during Talk startup, retry
-            // playback on the next media-ready tick without introducing a
-            // second audio control.
-            const resumeAudio = () => {
-              if (!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-              try { video.muted=false; video.volume=1; const p=video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
-            };
-            video.addEventListener('canplay', resumeAudio, {once:true});
-            video.addEventListener('loadedmetadata', resumeAudio, {once:true});
-            setTimeout(resumeAudio, 250);
-          }
-          video2.srcObject=null; this._renderStreamCtrl();
-        },{once:true});
-        video2.srcObject=new MediaStream(tracks);
-        video2.play().catch(()=>{});
-      } else if(pc.connectionState==='failed' || pc.connectionState==='disconnected') {
-        pc.close();
-        this._setStatusOverlay('error','Live stream disconnected','Unable to maintain the go2rtc WebRTC connection.',{retry:true,retryHandler:()=>this._mountGo2RTCVideo(this._talkMic)});
+    // A signaling answer alone does not establish a working video path. A
+    // remote dashboard can reach the proxy while the media connection fails.
+    const live = this._go2rtcLive;
+    const fallback = () => {
+      if (!current() || this._go2rtcLive !== live) return;
+      this._unmountEngine();
+      this._mountCameraPlayer(slot, this._activeCam);
+    };
+    const receivedFrame = () => {
+      if (video.videoWidth && video.readyState >= 2) clearTimeout(live.frameTimer);
+    };
+    live.frameTimer = setTimeout(fallback, 15000);
+    live.cleanup = () => {
+      clearTimeout(live.frameTimer);
+      clearTimeout(live.disconnectTimer);
+      video.removeEventListener('loadeddata', receivedFrame);
+      video.removeEventListener('playing', receivedFrame);
+    };
+    video.addEventListener('loadeddata', receivedFrame);
+    video.addEventListener('playing', receivedFrame);
+    pc.addEventListener('connectionstatechange', () => {
+      if (this._go2rtcLive !== live) return;
+      clearTimeout(live.disconnectTimer);
+      if (pc.connectionState === 'failed') return fallback();
+      if (pc.connectionState === 'disconnected') {
+        live.disconnectTimer = setTimeout(fallback, 5000);
+        return;
       }
+      if (pc.connectionState !== 'connected' || live.stream) return;
+      const tracks = pc.getTransceivers()
+        .filter(tr => ['recvonly', 'sendrecv'].includes(tr.currentDirection))
+        .map(tr => tr.receiver.track).filter(Boolean);
+      if (!tracks.some(t => t.kind === 'video')) return fallback();
+      // Attach directly to the visible element. Some browsers never dispatch
+      // loadeddata on the detached staging video used by earlier versions.
+      live.stream = new MediaStream(tracks);
+      this._liveAudioAvailable = live.stream.getAudioTracks().length > 0;
+      video.srcObject = live.stream;
+      video.muted = !this._liveAudioEnabled;
+      video.play().catch(() => {
+        if (this._go2rtcLive !== live || video.muted) return;
+        video.muted = true;
+        video.play().catch(() => {});
+      });
+      this._renderStreamCtrl();
     });
 
     let remoteDescriptionSet=false; const pendingCandidates=[];
     let answerResolve,answerReject; const answerPromise=new Promise((resolve,reject)=>{answerResolve=resolve;answerReject=reject;});
+    live.cancel = () => answerReject(new Error('Live session replaced'));
     ws.addEventListener('message',async ev=>{
-      if(typeof ev.data!=='string') return;
+      if(this._go2rtcLive!==live || typeof ev.data!=='string') return;
       try { const msg=JSON.parse(ev.data);
         if(msg.type==='webrtc/candidate') { if(!msg.value) {this._rtcDbg('remote ICE end'); return;} const candidate={candidate:msg.value,sdpMid:'0'}; this._rtcDebug.candidates.push({direction:'in',candidate}); if(remoteDescriptionSet){try{await pc.addIceCandidate(candidate);this._rtcDbg('remote ICE added');}catch(e){this._rtcDbg('remote ICE add FAILED',e);}} else pendingCandidates.push(candidate); }
         else if(msg.type==='webrtc/answer') { this._rtcDebug.answer=this._rtcSdpSummary(msg.value); try{await pc.setRemoteDescription({type:'answer',sdp:msg.value}); this._rtcDbg('remote description set',{type:pc.remoteDescription?.type,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,kind:t.receiver.track?.kind,track:t.receiver.track?.id,senderKind:t.sender.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); remoteDescriptionSet=true; while(pendingCandidates.length){const c=pendingCandidates.shift(); try{await pc.addIceCandidate(c);this._rtcDbg('queued ICE added');}catch(e){this._rtcDbg('queued ICE FAILED',e);}} answerResolve();}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('setRemoteDescription FAILED',e);answerReject(e);} }
         else if(msg.type==='error') {this._rtcDebug.errors.push({go2rtc:msg.value}); this._rtcDbg('GO2RTC ERROR',msg.value); answerReject(new Error(msg.value||'go2rtc signaling error'));}
       } catch(e){ console.warn('[Frigate] go2rtc signaling message',e); }
     });
-    ws.addEventListener('open',async()=>{try{this._rtcDbg('WS OPEN',{url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode,readyState:ws.readyState,readyStateName:'OPEN',elapsedMs:Math.round(performance.now()-((this._rtcDebug?.started||Date.now())))}); const offer=await pc.createOffer(); this._rtcDebug.offer=this._rtcSdpSummary(offer.sdp); this._rtcDbg('OFFER CREATED',{sdpSummary:this._rtcDebug.offer,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,senderKind:t.sender.track?.kind,receiverKind:t.receiver.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); await pc.setLocalDescription(offer); this._rtcDbg('LOCAL DESCRIPTION SET',{signalingState:pc.signalingState,iceGatheringState:pc.iceGatheringState}); if(ws.readyState!==WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer'); ws.send(JSON.stringify({type:'webrtc/offer',value:offer.sdp})); this._rtcDbg('OFFER SENT');}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('OFFER FAILED',e); answerReject(e);}}, {once:true});
-    ws.addEventListener('error',(e)=>{this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('WS ERROR',{eventType:e?.type,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});answerReject(new Error('Unable to connect to go2rtc'));},{once:true});
-    ws.addEventListener('close',(e)=>{this._rtcDbg('WS CLOSE',{code:e.code,reason:e.reason,wasClean:e.wasClean,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});if(this._go2rtcLive?.pc===pc && pc.connectionState!=='connected') answerReject(new Error('go2rtc WebSocket closed during negotiation'));},{once:true});
-    try { await Promise.race([answerPromise,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Timed out waiting for go2rtc WebRTC answer')),10000))]); this._rtcDbg('NEGOTIATION ANSWER RECEIVED'); } catch(e) { this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('NEGOTIATION FAILED/TIMEOUT',e); throw e; }
+    ws.addEventListener('open', async () => {
+      if (this._go2rtcLive !== live) return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer');
+        ws.send(JSON.stringify({type:'webrtc/offer', value:offer.sdp}));
+      } catch (e) { answerReject(e); }
+    }, {once:true});
+    ws.addEventListener('error', () => answerReject(new Error('Unable to connect to go2rtc')), {once:true});
+    ws.addEventListener('close', () => answerReject(new Error('go2rtc WebSocket closed during negotiation')), {once:true});
+    const timeout = setTimeout(() => answerReject(new Error('Timed out waiting for go2rtc WebRTC answer')), 10000);
+    try { await answerPromise; }
+    finally { clearTimeout(timeout); }
+    if (this._go2rtcLive !== live) return;
     this._wireLiveFsNudge(video);
     this._renderStreamCtrl(); return video;
     };
@@ -249,6 +257,9 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 _destroyGo2RTCLive(preserveVideo=false) {
     const live=this._go2rtcLive;
     this._go2rtcLive=null;
+    live?.cleanup?.();
+    live?.cancel?.();
+    this._microphoneTransceiver = null;
     this._liveAudioAvailable=false;
     if(live?.ws){try{live.ws.close();}catch(_){}}
     if(live?.pc){try{live.pc.close();}catch(_){}}

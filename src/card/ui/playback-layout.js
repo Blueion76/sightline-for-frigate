@@ -116,6 +116,7 @@ export const playbackLayoutMethods = {
 
     if(returnToGrid) {
       workspace.card?.classList.add('playback-fullcard');
+      this._clearGrid?.();
       saveStyle(workspace.card,'playbackColumnHeight','--workspace-column-h');
       saveStyle(workspace.layout,'playbackDisplay','display');
       saveStyle(workspace.layout,'playbackGridColumns','grid-template-columns');

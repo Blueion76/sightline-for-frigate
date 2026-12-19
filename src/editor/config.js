@@ -40,6 +40,8 @@ _u() {
     // default view
     const dv = this.querySelector('input[name="default_view"]:checked')?.value || 'single';
     c.default_view = (dv==='multiview' && cams.length>1) ? 'multiview' : 'single';
+    c.stack_on_mobile = this.querySelector('#stack_on_mobile')?.checked !== false;
+    c.grid_columns = g('grid_columns') === '1' ? 1 : 2;
     // rotate on load only has meaning with multiple configured cameras
     c.rotate_on_load = cams.length>1 && this.querySelector('#rotate_on_load')?.checked === true;
     // hidden tabs
@@ -49,7 +51,8 @@ _u() {
     const sh = this.querySelector('#stream_height')?.value;
     c.stream_height = sh ? Math.max(20,Math.min(100,Number(sh))) : null;
     // live stream: protocol, resizable, aspect ratio
-    c.stream_type = this.querySelector('input[name="stream_type"]:checked')?.value === 'hls' ? 'hls' : 'webrtc';
+    const streamType = this.querySelector('input[name="stream_type"]:checked')?.value;
+    c.stream_type = ['hls','mse'].includes(streamType) ? streamType : 'webrtc';
     c.stream_resizable = this.querySelector('#stream_resizable')?.checked === true;
     c.live_zoom = this.querySelector('#live_zoom')?.checked !== false;
     c.live_fill_width = this.querySelector('#live_fill_width')?.checked !== false;

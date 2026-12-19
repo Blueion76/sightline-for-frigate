@@ -2022,4 +2022,20 @@ ${STYLES}
 .card #eng-wrap:-webkit-full-screen,
 .card #eng-wrap.live-pseudo-fullscreen{height:100vh !important;height:100dvh !important;max-height:none !important;}
 
+/* Preserve the usual fullscreen grid. A height limit scrolls the stack
+   instead of reducing the aspect ratio of each live or recorded tile. */
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)){
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:none !important;
+  grid-auto-rows:max-content;
+  align-content:start;
+  aspect-ratio:auto !important;
+  overflow-y:auto !important;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) .grid-slot:not(:is(:fullscreen,:-webkit-full-screen)){
+  aspect-ratio:var(--stream-ar,16/9) !important;
+  min-width:0;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) > [data-grid-filler]{display:none;}
+
 `;

@@ -91,15 +91,14 @@ _setupLiveFit() {
     if (!wrap || wrap._liveFitWired) return;
     wrap._liveFitWired = true;
     this._liveFitMinPx = -1; // force the first pass to write the new element
-    if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => this._applyLiveFit());
-      ro.observe(wrap);
-      wrap._liveFitObserver = ro;
-    }
-    if (!this._liveFitFsBound) {
-      this._liveFitFsBound = true;
-      if (typeof document !== 'undefined') document.addEventListener('fullscreenchange', () => this._applyLiveFit());
-    }
+    const update = () => this._applyLiveFit();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    ro?.observe(wrap);
+    document.addEventListener('fullscreenchange', update);
+    this._liveFitCleanup = () => {
+      ro?.disconnect();
+      document.removeEventListener('fullscreenchange', update);
+    };
     this._applyLiveFit();
   },
 };

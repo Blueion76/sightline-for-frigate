@@ -15,27 +15,21 @@ export function shouldShowFullscreenButton({isLive=false,inGrid=false,isIOS=fals
 }
 
 export const liveViewMethods = {
-async _mountGrid() {
+async _mountGrid({ live = true } = {}) {
     const grid = this.shadowRoot.querySelector('#cam-grid'); if (!grid) return;
     const n = this._config.cameras.length;
     const slots = n === 3 ? 4 : n;   // 3 cams → 4 slots, last is placeholder
     grid.className = `cam-grid cams-${n}`;
-    grid.innerHTML = '';
+    this._clearGrid();
     for (let i = 0; i < slots; i++) {
       const slot = document.createElement('div');
       const isPlaceholder = i >= n;
+      if (isPlaceholder) slot.setAttribute('data-grid-filler', '');
       slot.className = `grid-slot${isPlaceholder ? ' placeholder' : ''}`;
       if (!isPlaceholder) {
         const c = this._config.cameras[i];
         const name = cap(camDisplayName(c));
-        // stream
-        const stateObj = this._streamStateObj(c.entity);
-        if (stateObj) {
-          const s = document.createElement('ha-camera-stream');
-          s.hass = this._hass; s.stateObj = stateObj; s.controls = false; s.muted = true;
-          s.style.cssText = 'width:100%;height:100%;display:block;pointer-events:none';
-          slot.appendChild(s);
-        }
+        if (live) this._mountCameraPlayer(slot, c, true, this._config.stream_type === 'mse');
         // label
         const lbl = document.createElement('div');
         lbl.className = 'grid-label'; lbl.textContent = name;
@@ -137,10 +131,21 @@ _cameraIsOffline() {
   },
 
 _toggleLiveAudio() {
-    const video = this._go2rtcLive?.video || this._findVideo?.(this._engine);
-    if (!video) return;
-
+    const engine = this._engine;
+    const video = this._go2rtcLive?.video || this._findVideo?.(engine);
+    const haPlayer = engine?.localName === 'ha-camera-stream';
+    if (!video && !haPlayer) return;
     this._liveAudioEnabled = !this._liveAudioEnabled;
+    if (haPlayer) {
+      engine.muted = !this._liveAudioEnabled;
+      // Older HA WebRTC players discard audio tracks received while muted.
+      // Recreate only that player on the unmute gesture. HLS and streams
+      // that already have audio can continue without reconnecting.
+      if (this._liveAudioEnabled && (!video || video.srcObject?.getAudioTracks?.().length === 0)) {
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+        return;
+      }
+    }
     try {
       video.muted = !this._liveAudioEnabled;
       video.volume = 1;
@@ -164,9 +169,9 @@ _renderStreamCtrl() {
     const connected = !!this._talkConnected;
     const talkLbl = (speaking || connected) ? 'End two-way audio' : 'Start two-way audio';
     const isLive = !this._playing && this.shadowRoot.querySelector('#viewer')?.style.display !== 'flex';
-    const liveVideo = this._go2rtcLive?.video || null;
+    const liveVideo = this._go2rtcLive?.video || this._engine;
     const liveHasAudio = Boolean(
-      this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
+      (!this._go2rtcLive && this._engine) || this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
     );
     const audioLabel = this._liveAudioEnabled ? 'Mute live audio' : 'Unmute live audio';
     const audioBtn = (isLive && !inGrid && liveVideo && liveHasAudio)
@@ -221,7 +226,8 @@ _renderStreamCtrl() {
 
 _setViewMode(mode, options={}) {
     const mountEngine = options?.mountEngine !== false;
-    if (mode === 'grid') this._stopTalk(); // no talk button/target in grid view
+    if (mode === 'grid') this._unmountEngine();
+    else if (this._viewMode === 'grid') this._clearGrid();
     this._viewMode = mode;
     const card = this.shadowRoot.querySelector('.card');
     if (card) card.classList.toggle('grid-mode', mode === 'grid');
@@ -255,7 +261,9 @@ _setViewMode(mode, options={}) {
 async _switchCamera(idx) {
     if (idx === this._activeCamIdx && this._viewMode === 'single') return;
     this._downloadRange=null;
-    this._stopTalk(); // talk session is bound to the previous camera's go2rtc stream
+    // Cancel the previous provider before changing the active camera. Ending
+    // Talk here must not reconnect the old camera in the background.
+    this._unmountEngine?.();
     // Capture the Multiview exit before changing camera state. We defer the
     // presentation change until the selected camera is active so entering
     // single view cannot start a stale mount for the previously active camera.
@@ -273,6 +281,7 @@ async _switchCamera(idx) {
     const newEnt = this._activeCam?.entity;
     if (!this._camCache[newEnt]) this._camCache[newEnt] = mkCamState();
     if (!this._camCache[newEnt].discovered) await this._discoverOne(newEnt);
+    if (this._activeCamIdx !== idx) return;
     this._applyCardStyle();
     this._loadFrigateFilterMetadata();
     const cached = this._camCache[newEnt];
