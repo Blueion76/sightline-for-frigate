@@ -28,6 +28,8 @@ _click(e) {
     if (e.target.closest('[data-mark-all]')) return this._markAll();
     if (e.target.closest('[data-toggle-reviewed]')) { this._showReviewed=!this._showReviewed; this._renderList(); return; }
 
+    const gridPage = e.target.closest('[data-grid-page]');
+    if (gridPage) { e.stopPropagation(); return this._setGridPage(Number(gridPage.dataset.gridPage)); }
     const setvm = e.target.closest('[data-setviewmode]'); if (setvm) return this._setViewMode(setvm.dataset.setviewmode);
     const viewm = e.target.closest('[data-viewmode]'); if (viewm) return this._setViewMode(viewm.dataset.viewmode);
     const camTab = e.target.closest('[data-camidx]'); if (camTab) return this._switchCamera(Number(camTab.dataset.camidx));

@@ -113,6 +113,64 @@ function normalizeMediaTabs(hiddenIn, defaultIn) {
 
 function camDisplayName(c) { return c.name || (c.entity||'').replace(/^camera\./,'').replace(/_/g,' '); }
 
+const DEFAULT_MAX_CAMERAS = 24;
+const HARD_MAX_CAMERAS = 64;
+const DEFAULT_MULTIVIEW_PAGE_SIZE = 4;
+const MAX_MULTIVIEW_PAGE_SIZE = 24;
+
+/** Normalize the configurable camera limit. Out-of-range values are clamped. */
+function normalizeMaxCameras(value) {
+  if (value === '' || value == null) return DEFAULT_MAX_CAMERAS;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return DEFAULT_MAX_CAMERAS;
+  return Math.max(1, Math.min(HARD_MAX_CAMERAS, n));
+}
+
+/** Normalize the paginated Multiview settings while preserving the defaults. */
+function normalizeMultiviewSettings(value) {
+  const source = (value && typeof value === 'object') ? value : {};
+  const rawPageSize = source.page_size;
+  const pageSize = (rawPageSize === '' || rawPageSize == null) ? NaN : Math.round(Number(rawPageSize));
+  return {
+    page_size: Number.isFinite(pageSize)
+      ? Math.max(1, Math.min(MAX_MULTIVIEW_PAGE_SIZE, pageSize))
+      : DEFAULT_MULTIVIEW_PAGE_SIZE,
+    pagination: source.pagination !== false,
+  };
+}
+
+/**
+ * Resolve the current Multiview page. With pagination disabled the entire
+ * camera list is returned as a single page so every configured camera mounts.
+ */
+function multiviewPageInfo(totalIn, settingsIn, pageIn) {
+  const total = Math.max(0, Math.floor(Number(totalIn) || 0));
+  const settings = normalizeMultiviewSettings(settingsIn);
+  if (!settings.pagination) {
+    return {
+      page: 0,
+      pages: 1,
+      size: Math.max(1, total),
+      start: 0,
+      end: total,
+      indices: Array.from({ length: total }, (_, i) => i),
+    };
+  }
+  const size = settings.page_size;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(Math.max(0, Math.floor(Number(pageIn) || 0)), pages - 1);
+  const start = page * size;
+  const end = Math.min(total, start + size);
+  return {
+    page,
+    pages,
+    size,
+    start,
+    end,
+    indices: Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i),
+  };
+}
+
 // ── src/styles.js ──
 // Card CSS is intentionally isolated from runtime behavior.
 const STYLES = `
@@ -327,10 +385,21 @@ const STYLES = `
   .scb-btn svg{width:18px;height:18px;}
 
   /* ── camera grid ── */
-  .cam-grid{display:grid;width:100%;}
+  .cam-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;}
   .cam-grid.cams-1{grid-template-columns:1fr;}
   .cam-grid.cams-2{grid-template-columns:1fr 1fr;}
   .cam-grid.cams-3,.cam-grid.cams-4{grid-template-columns:1fr 1fr;}
+  .grid-pager{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:8px;min-height:32px;}
+  .grid-pager[hidden]{display:none;}
+  .grid-page-dots{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;padding:4px 2px;}
+  .grid-page-dot{width:8px;height:8px;padding:0;border:0;border-radius:50%;background:var(--c-text3);cursor:pointer;transition:transform .15s var(--ease),background .15s var(--ease),box-shadow .15s var(--ease);}
+  .grid-page-dot:hover{background:var(--c-text2);transform:scale(1.35);}
+  .grid-page-dot.active{background:var(--c-acc);transform:scale(1.25);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-acc) 28%,transparent);}
+  .grid-page-dot.active:hover{transform:scale(1.4);}
+  .grid-page-btn{width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--c-border2);border-radius:50%;background:var(--c-bg-panel);color:var(--c-text2);font:600 16px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;cursor:pointer;transition:background .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease);}
+  .grid-page-btn:hover:not(:disabled){color:var(--c-acc-text);border-color:var(--c-acc-bdr);}
+  .grid-page-btn:disabled{opacity:.38;cursor:default;}
+  .grid-page-dot:focus-visible,.grid-page-btn:focus-visible{outline:2px solid var(--c-acc);outline-offset:3px;}
   .grid-slot{position:relative;aspect-ratio:var(--stream-ar,16/9);background:var(--c-bg-deep);overflow:hidden;cursor:pointer;transition:box-shadow .15s var(--ease);}
   .grid-slot:hover{box-shadow:inset 0 0 0 2px var(--c-acc-bdr);}
   .grid-slot.placeholder{background:#000;cursor:default;}
@@ -354,17 +423,23 @@ const STYLES = `
   .cam-grid:-webkit-full-screen{width:100vw;height:100vh;max-height:none!important;background:#000;animation:fsIn .3s var(--ease);}
   .cam-grid:fullscreen .grid-slot,.cam-grid:-webkit-full-screen .grid-slot{aspect-ratio:unset;border-radius:0;}
   .cam-grid:fullscreen.cams-3,.cam-grid:fullscreen.cams-4,.cam-grid:-webkit-full-screen.cams-3,.cam-grid:-webkit-full-screen.cams-4{grid-template-rows:1fr 1fr;}
+  .cam-grid:fullscreen:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4),
+  .cam-grid:-webkit-full-screen:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){grid-auto-rows:minmax(0,1fr);}
   .grid-label{position:absolute;bottom:5px;left:7px;font-size:11px;font-weight:600;letter-spacing:-.01em;color:rgba(255,255,255,.92);text-shadow:0 1px 2px rgba(0,0,0,.7);background:rgba(20,20,22,.5);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);padding:2px 8px;border-radius:20px;pointer-events:none;z-index:var(--z-base);}
-  /* 3/4-cam grid: cap height so 2 rows fit viewport */
+  /* Multi-row grids: cap height so the page fits the viewport. */
+  .card.grid-mode .cam-grid:not(.cams-1):not(.cams-2) { max-height:var(--stream-h,70vh); }
   .card.grid-mode .cam-grid.cams-3,
-  .card.grid-mode .cam-grid.cams-4 { max-height:var(--stream-h,70vh); grid-template-rows:1fr 1fr; }
+  .card.grid-mode .cam-grid.cams-4 { grid-template-rows:1fr 1fr; }
   .card.grid-mode .cam-grid.cams-3 .grid-slot,
   .card.grid-mode .cam-grid.cams-4 .grid-slot { aspect-ratio:unset; min-height:0; }
+  /* Larger configurable pages keep tile proportions and scroll inside the cap. */
+  .card.grid-mode .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4) { overflow-y:auto; align-content:start; }
   /* Single stream: optional height cap */
   #eng-wrap { max-height:var(--stream-h,none); }
   /* Mobile grid: show 2×2 at same total height as a single stream (56.25vw = 16:9) */
   .card.mobile .cam-grid { max-height:56.25vw; }
   .card.mobile .cam-grid .grid-slot { aspect-ratio:unset; min-height:0; }
+  .card.mobile .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){grid-auto-rows:minmax(0,1fr);overflow-y:auto;}
 
   /* ── info row ── */
   .info-row{display:flex;align-items:center;justify-content:space-between;padding:12px 18px 10px;border-bottom:.5px solid var(--c-border);}
@@ -3126,6 +3201,9 @@ ${STYLES}
 .card.stream-height-explicit:not(.editor-preview).grid-mode .cam-grid.cams-4{
   grid-template-rows:minmax(0,1fr) minmax(0,1fr) !important;
 }
+.card.stream-height-explicit:not(.editor-preview).grid-mode .cam-grid:not(.cams-1):not(.cams-2):not(.cams-3):not(.cams-4){
+  grid-auto-rows:minmax(0,1fr) !important;
+}
 .card.stream-height-explicit:not(.editor-preview).grid-mode .grid-slot{
   aspect-ratio:auto !important;
   min-height:0 !important;
@@ -3616,6 +3694,7 @@ function initializeCardState(card) {
   // Camera selection and per-camera caches.
   card._activeCamIdx = 0;
   card._camCache = {};
+  card._gridPage = 0;
   card._viewMode = 'single';
   card._eventsMode = 'camera';
   card._cardWidth = 0;
@@ -3759,6 +3838,8 @@ setConfig(config) {
     config = (config && typeof config === 'object') ? config : {};
     let cameras = [];
     const rootGo2rtc = (config.go2rtc && typeof config.go2rtc === 'object') ? config.go2rtc : {};
+    const maxCameras = normalizeMaxCameras(config.max_cameras);
+    const multiview = normalizeMultiviewSettings(config.multiview);
     if (Array.isArray(config.cameras)) {
       cameras = config.cameras.map(c => {
         if (typeof c === 'string') return { entity:c, name:null, frigate_client_id:null, go2rtc_stream:null };
@@ -3770,7 +3851,7 @@ setConfig(config) {
     if (!cameras.length && singleEntity) cameras = [{ entity:singleEntity, name:config.title||null, frigate_client_id:config.frigate_client_id || rootGo2rtc.frigate_client_id || null, go2rtc_stream:config.go2rtc_stream || rootGo2rtc.stream || null }];
     this._configError = cameras.length ? null : 'Select a Frigate camera entity.';
     if (!cameras.length) cameras = [{ entity:'', name:null, go2rtc_stream:null, frigate_client_id:null }];
-    if (cameras.length > 4) cameras = cameras.slice(0, 4);
+    if (cameras.length > maxCameras) cameras = cameras.slice(0, maxCameras);
 
     const timelineIn = (config.timeline && typeof config.timeline === 'object') ? config.timeline : {};
     const downloadIn = (config.download && typeof config.download === 'object') ? config.download : {};
@@ -3810,8 +3891,11 @@ setConfig(config) {
       this._activeCamIdx = 0;
       this._camCache = {};
     }
+    this._gridPage = 0;
     this._config = {
       cameras,
+      max_cameras: maxCameras,
+      multiview,
       window_hours: Math.max(1,Math.min(720,Number(config.window_hours)||24)),
       refresh_seconds: Math.max(15,Math.min(3600,Number(config.refresh_seconds)||45)),
       rotate_seconds: num(config.rotate_seconds,0,0,3600),
@@ -4889,17 +4973,24 @@ function shouldShowFullscreenButton({isLive=false,inGrid=false,isIOS=false}={}) 
 const liveViewMethods = {
 async _mountGrid({ live = true } = {}) {
     const grid = this.shadowRoot.querySelector('#cam-grid'); if (!grid) return;
-    const n = this._config.cameras.length;
+    // Pagination is owned by the Multiview module. Fall back to every camera
+    // when the card is constructed with only the live methods (unit tests).
+    const camIndices = typeof this._gridPageIndices === 'function'
+      ? this._gridPageIndices()
+      : this._config.cameras.map((_, i) => i);
+    const n = camIndices.length;
     const slots = n === 3 ? 4 : n;   // 3 cams → 4 slots, last is placeholder
     grid.className = `cam-grid cams-${n}`;
     this._clearGrid();
     for (let i = 0; i < slots; i++) {
       const slot = document.createElement('div');
-      const isPlaceholder = i >= n;
+      const camIndex = camIndices[i];
+      const isPlaceholder = camIndex === undefined;
       if (isPlaceholder) slot.setAttribute('data-grid-filler', '');
       slot.className = `grid-slot${isPlaceholder ? ' placeholder' : ''}`;
       if (!isPlaceholder) {
-        const c = this._config.cameras[i];
+        slot.dataset.camIndex = String(camIndex);
+        const c = this._config.cameras[camIndex];
         const name = cap(camDisplayName(c));
         if (live) this._mountCameraPlayer(slot, c, true, this._config.stream_type === 'mse');
         // label
@@ -4910,7 +5001,7 @@ async _mountGrid({ live = true } = {}) {
         // guard: buttons inside the slot handle their own action; don't also switch camera
         slot.addEventListener('click', ev => {
           if (ev.target.closest('.grid-fs-btn,.grid-close-btn,[data-restore-slot]')) return;
-          this._switchCamera(i); this._renderCamSwitcher();
+          this._switchCamera(camIndex); this._renderCamSwitcher();
         });
         // Per-slot fullscreen is desktop-only. On iOS keep custom fullscreen
         // affordances out of view to avoid handing live MediaStreams to AVPlayer.
@@ -4924,6 +5015,7 @@ async _mountGrid({ live = true } = {}) {
       }
       grid.appendChild(slot);
     }
+    this._renderGridPager?.();
   },
 
 _canPlayRecordedMedia(event) {
@@ -5126,6 +5218,7 @@ _setViewMode(mode, options={}) {
     }
     this._renderCamSwitcher();
     this._applyBrowse();
+    this._renderGridPager?.();
     this.shadowRoot.querySelectorAll('[data-viewmode]').forEach(p =>
       p.classList.toggle('active', p.dataset.viewmode === mode));
   },
@@ -6497,6 +6590,7 @@ _renderShell() {
                 ${this._config.stream_resizable ? '<div class="stream-resize-grip" id="stream-resize-grip" aria-label="Resize video" role="separator"></div>' : ''}
               </div>
               <div id="cam-grid" style="display:none"></div>
+              <div class="grid-pager" id="grid-pager" hidden></div>
               <!-- sits below whichever of eng-wrap/cam-grid is visible, so it
                    survives the single↔grid display:none toggle without duplication -->
               <div class="stream-ctrl-bar" id="stream-ctrl-bar"></div>
@@ -7097,6 +7191,8 @@ _click(e) {
     if (e.target.closest('[data-mark-all]')) return this._markAll();
     if (e.target.closest('[data-toggle-reviewed]')) { this._showReviewed=!this._showReviewed; this._renderList(); return; }
 
+    const gridPage = e.target.closest('[data-grid-page]');
+    if (gridPage) { e.stopPropagation(); return this._setGridPage(Number(gridPage.dataset.gridPage)); }
     const setvm = e.target.closest('[data-setviewmode]'); if (setvm) return this._setViewMode(setvm.dataset.setviewmode);
     const viewm = e.target.closest('[data-viewmode]'); if (viewm) return this._setViewMode(viewm.dataset.viewmode);
     const camTab = e.target.closest('[data-camidx]'); if (camTab) return this._switchCamera(Number(camTab.dataset.camidx));
@@ -11694,20 +11790,64 @@ const multiviewPlayerMethods = {
  * Multiview recording session lifecycle and synchronized seek dispatch.
  */
 const multiviewControllerMethods = {
-  _cancelMultiRecordingPlayback() {
-    const session=this._multiPlaybackSession;
+  _clearMultiRecordingEntries(session) {
     if(!session)return;
-    this._multiPlaybackSession=null;
-    clearInterval(session.syncTimer);
     for(const entry of session.entries||[]){
       clearTimeout(entry?.attachTimer);
       try{entry?.video?.pause?.();}catch(_){}
       try{if(entry?.video&&entry.player===entry.video){entry.video.removeAttribute('src');entry.video.srcObject=null;entry.video.load();}}catch(_){}
       try{entry?.player?.remove?.();}catch(_){}
     }
+    session.entries=[];
+  },
+
+  _cancelMultiRecordingPlayback() {
+    const session=this._multiPlaybackSession;
+    if(!session)return;
+    this._multiPlaybackSession=null;
+    clearInterval(session.syncTimer);
+    this._clearMultiRecordingEntries(session);
     const grid=this.shadowRoot?.querySelector?.('#cam-grid');
     grid?.querySelector?.('#multi-recording-back-live')?.remove();
     if(grid)delete grid.dataset.multiRecording;
+  },
+
+  _addMultiRecordingBackButton(grid) {
+    if(!grid||grid.querySelector?.('#multi-recording-back-live'))return;
+    const back=document.createElement('button');
+    const backLabel=`Back to ${this._homeTabLabel()}`;back.id='multi-recording-back-live';back.type='button';back.textContent=backLabel;back.setAttribute('aria-label',backLabel);
+    back.style.cssText='position:absolute;left:12px;top:12px;z-index:90;min-height:36px;padding:7px 12px;border:1px solid rgba(255,255,255,.24);border-radius:999px;background:rgba(16,16,18,.78);color:#fff;font:650 12px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);cursor:pointer';
+    back.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();this._returnHome();});
+    grid.appendChild(back);
+  },
+
+  async _mountMultiRecordingEntries(session, slots) {
+    const cameras=this._config?.cameras||[];
+    const targets=(slots||[]).filter(slot=>slot && Number.isFinite(Number(slot.dataset?.camIndex)));
+    const entries=await Promise.all(targets.map(slot=>{
+      const index=Number(slot.dataset.camIndex);
+      const camera=cameras[index];
+      return camera?this._multiRecordingPrepareEntry(camera,index,slot,session):null;
+    }));
+    if(session!==this._multiPlaybackSession)return false;
+    session.entries=entries.filter(Boolean);
+    return true;
+  },
+
+  async _remountMultiRecordingPage() {
+    const session=this._multiPlaybackSession;
+    if(!session)return;
+    const grid=this.shadowRoot.querySelector('#cam-grid');
+    if(!grid)return;
+    this._clearMultiRecordingEntries(session);
+    await this._mountGrid({live:false});
+    if(session!==this._multiPlaybackSession)return;
+    this._addMultiRecordingBackButton(grid);
+    const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
+    await this._mountMultiRecordingEntries(session,slots);
+    if(session!==this._multiPlaybackSession)return;
+    const abs=this._multiRecordingCurrentTs(session);
+    if(Number.isFinite(abs))for(const entry of session.entries)this._multiRecordingSyncEntry(entry,abs,true);
   },
 
   async _showMultiRecording(target) {
@@ -11752,15 +11892,9 @@ const multiviewControllerMethods = {
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
 
     const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
-    const back=document.createElement('button');
-    const backLabel=`Back to ${this._homeTabLabel()}`;back.id='multi-recording-back-live';back.type='button';back.textContent=backLabel;back.setAttribute('aria-label',backLabel);
-    back.style.cssText='position:absolute;left:12px;top:12px;z-index:90;min-height:36px;padding:7px 12px;border:1px solid rgba(255,255,255,.24);border-radius:999px;background:rgba(16,16,18,.78);color:#fff;font:650 12px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);cursor:pointer';
-    back.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();this._returnHome();});
-    grid.appendChild(back);
-
-    const entries=await Promise.all(this._config.cameras.map((camera,index)=>this._multiRecordingPrepareEntry(camera,index,slots[index],session)));
+    this._addMultiRecordingBackButton(grid);
+    await this._mountMultiRecordingEntries(session,slots);
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
-    session.entries=entries.filter(Boolean);
     session.clockBaseTs=t;
     session.clockStartedAt=performance.now();
     this._updateTimelinePlaybackTime(t);
@@ -12113,6 +12247,73 @@ const multiviewMediaMethods = {
   }
 };
 
+// ── src/card/multiview/grid-pages.js ──
+/**
+ * Multiview pagination. Only the cameras on the active page mount live
+ * players, which keeps large camera lists bounded and lets dashboards opt into
+ * larger pages when their hardware can handle them.
+ */
+const multiviewGridPageMethods = {
+  _gridPageInfo() {
+    return multiviewPageInfo(
+      this._config?.cameras?.length || 0,
+      this._config?.multiview,
+      this._gridPage,
+    );
+  },
+
+  _gridPageIndices() {
+    return this._gridPageInfo().indices;
+  },
+
+  _renderGridPager() {
+    const el = this.shadowRoot?.querySelector?.('#grid-pager');
+    if (!el) return;
+    const total = this._config?.cameras?.length || 0;
+    const info = this._gridPageInfo();
+    const paginated = this._config?.multiview?.pagination !== false;
+    const show = this._viewMode === 'grid' && paginated && info.pages > 1;
+    el.hidden = !show;
+    if (!show) {
+      el.innerHTML = '';
+      return;
+    }
+    const prev = info.page > 0;
+    const next = info.page < info.pages - 1;
+    const dots = Array.from({ length: info.pages }, (_, index) => {
+      const active = index === info.page;
+      const first = index * info.size + 1;
+      const last = Math.min(total, (index + 1) * info.size);
+      const range = `cameras ${first}–${last}`;
+      return `<button class="grid-page-dot${active ? ' active' : ''}" type="button" data-grid-page="${index}" aria-label="Page ${index + 1} of ${info.pages}: ${range}"${active ? ' aria-current="page"' : ''} title="${first === last ? `Camera ${first}` : `Cameras ${first}–${last}`}"></button>`;
+    }).join('');
+    el.innerHTML = `
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page - 1}" ${prev ? '' : 'disabled'} aria-label="Previous camera page">‹</button>
+      <span class="grid-page-dots" role="group" aria-label="Multiview pages">${dots}</span>
+      <button class="grid-page-btn" type="button" data-grid-page="${info.page + 1}" ${next ? '' : 'disabled'} aria-label="Next camera page">›</button>`;
+  },
+
+  async _setGridPage(requested) {
+    const info = this._gridPageInfo();
+    const target = Math.min(Math.max(0, Math.floor(Number(requested) || 0)), info.pages - 1);
+    if (target === info.page) {
+      this._renderGridPager();
+      return;
+    }
+    this._gridPage = target;
+    if (this._viewMode !== 'grid') {
+      this._renderGridPager();
+      return;
+    }
+    if (this._multiPlaybackSession) {
+      await this._remountMultiRecordingPage?.();
+      this._renderGridPager();
+      return;
+    }
+    await this._mountGrid();
+  },
+};
+
 // ── src/card/multiview.js ──
 /**
  * Multiview behavior composed from focused playback, timeline, and media modules.
@@ -12123,6 +12324,7 @@ const multiviewMethods = mergeMethodGroups(
   multiviewControllerMethods,
   multiviewTimelineMethods,
   multiviewMediaMethods,
+  multiviewGridPageMethods,
 );
 
 // ── src/card/responsive-ux.js ──
@@ -12417,6 +12619,7 @@ function queryPlaybackWorkspace(card) {
     layout: query('.layout'),
     engine: query('#eng-wrap'),
     grid: query('#cam-grid'),
+    pager: query('#grid-pager'),
     camSwitcher: query('#cam-switcher'),
   };
 }
@@ -12510,6 +12713,7 @@ const playbackLayoutMethods = {
       saveStyle(workspace.engine,'playbackWidth','width');
       saveStyle(workspace.engine,'playbackMaxWidth','max-width');
       saveStyle(workspace.grid,'playbackDisplay','display');
+      saveStyle(workspace.pager,'playbackDisplay','display');
       saveStyle(workspace.camSwitcher,'playbackDisplay','display');
 
       // Multiview synchronizes timeline/media heights to the live grid column.
@@ -12536,6 +12740,7 @@ const playbackLayoutMethods = {
       workspace.engine?.style.setProperty('width','100%','important');
       workspace.engine?.style.setProperty('max-width','none','important');
       workspace.grid?.style.setProperty('display','none','important');
+      workspace.pager?.style.setProperty('display','none','important');
       workspace.camSwitcher?.style.setProperty('display','none','important');
     }
 
@@ -12575,6 +12780,7 @@ const playbackLayoutMethods = {
     restoreStyle(workspace.engine,'playbackWidth','width');
     restoreStyle(workspace.engine,'playbackMaxWidth','max-width');
     restoreStyle(workspace.grid,'playbackDisplay','display');
+    restoreStyle(workspace.pager,'playbackDisplay','display');
     restoreStyle(workspace.camSwitcher,'playbackDisplay','display');
 
     if(returnToGrid) {
@@ -12773,6 +12979,9 @@ _render() {
     const esc=escapeHtml;
     const opts = (sel) => entityList.map(e => `<option value="${esc(e)}" ${e===sel?'selected':''}>${esc(this._entityOptionLabel(e))}</option>`).join('');
 
+    const maxCameras = normalizeMaxCameras(this._config?.max_cameras);
+    const multiview = normalizeMultiviewSettings(this._config?.multiview);
+
     const camRows = cams.map((c,i) => `
       <div class="cam-block" data-row="${i}">
         <div class="cr">
@@ -12846,9 +13055,14 @@ _render() {
 </style>
     <div class="ed-wrap ${editorDark?'dark':''}">
       <div>
-        <span class="field-label">Cameras (up to 4) ${entityList.length ? '<small style="font-weight:400;color:var(--ed-muted)">· Frigate cameras detected</small>' : ''}</span>
+        <span class="field-label">Cameras (up to ${maxCameras}) ${entityList.length ? '<small style="font-weight:400;color:var(--ed-muted)">· Frigate cameras detected</small>' : ''}</span>
         <div id="cam-list">${camRows}</div>
-        ${cams.length < 4 ? `<button class="add-btn" id="add-cam">+ Add camera</button>` : ''}
+        ${cams.length < maxCameras ? `<button class="add-btn" id="add-cam">+ Add camera</button>` : ''}
+        <label style="display:block;margin-top:10px">
+          <span class="field-label">Maximum configured cameras</span>
+          <input class="tf" id="max_cameras" type="number" min="1" max="64" value="${maxCameras}">
+        </label>
+        <small class="mini-help">Extra cameras above this limit are ignored. Raise it together with the Multiview page size only when the device can decode the extra streams.</small>
       </div>
 
       <div class="section">
@@ -12908,6 +13122,13 @@ _render() {
               <option value="1" ${Number(this._config?.grid_columns)===1?'selected':''}>One on all screens</option>
             </select>
           </label>
+        </div>
+        <div style="margin-top:8px">
+          <label class="chk-lbl"><input type="checkbox" id="multiview_pagination" ${multiview.pagination?'checked':''}> Paginate Multiview</label>
+          <label><span class="field-label">Cameras per Multiview page</span>
+            <input class="tf" id="multiview_page_size" type="number" min="1" max="24" value="${multiview.page_size}">
+          </label>
+          <small class="mini-help">Only the cameras on the current page mount live players. Previous/Next controls appear when more cameras are configured. Turn pagination off to mount every configured camera in one grid.</small>
         </div>
         <div style="margin-top:8px">
           <label class="chk-lbl"><input type="checkbox" name="rotate_on_load" id="rotate_on_load" ${rotateOnLoad?'checked':''} ${usableCamCount<2?'disabled':''}> Auto-rotate on load</label>
@@ -13051,6 +13272,11 @@ _render() {
       const customInput = this.querySelector('#aspect_ratio_custom');
       if (customInput) customInput.style.display = e.target.value === 'custom' ? 'block' : 'none';
     });
+    const paginationToggle = this.querySelector('#multiview_pagination');
+    const pageSizeInput = this.querySelector('#multiview_page_size');
+    const syncPageSizeEnabled = () => { if (pageSizeInput) pageSizeInput.disabled = paginationToggle ? !paginationToggle.checked : false; };
+    paginationToggle?.addEventListener('change', syncPageSizeEnabled);
+    syncPageSizeEnabled();
     // prevent click outside from closing select while user is choosing
     this.querySelectorAll('select').forEach(sel => sel.addEventListener('mousedown', e => e.stopPropagation()));
     // sync color picker label as user drags
@@ -13130,6 +13356,11 @@ _u() {
     delete c.title;
     delete c.subtitle;
     delete c.browse_expanded;
+    c.max_cameras = normalizeMaxCameras(g('max_cameras'));
+    c.multiview = normalizeMultiviewSettings({
+      page_size: g('multiview_page_size'),
+      pagination: this.querySelector('#multiview_pagination')?.checked !== false,
+    });
     c.window_hours=Math.max(1,Math.min(720,Number(w)||24));
     c.rotate_seconds = Math.max(0,Math.min(3600,Number(r)||0));
     c.refresh_seconds=Math.max(15,Math.min(3600,Number(g('refresh_seconds')||45)));

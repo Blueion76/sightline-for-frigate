@@ -6,20 +6,64 @@ import { recordingPlaybackMethods } from '../recording-playback.js';
 import { liveMethods } from '../live.js';
 
 export const multiviewControllerMethods = {
-  _cancelMultiRecordingPlayback() {
-    const session=this._multiPlaybackSession;
+  _clearMultiRecordingEntries(session) {
     if(!session)return;
-    this._multiPlaybackSession=null;
-    clearInterval(session.syncTimer);
     for(const entry of session.entries||[]){
       clearTimeout(entry?.attachTimer);
       try{entry?.video?.pause?.();}catch(_){}
       try{if(entry?.video&&entry.player===entry.video){entry.video.removeAttribute('src');entry.video.srcObject=null;entry.video.load();}}catch(_){}
       try{entry?.player?.remove?.();}catch(_){}
     }
+    session.entries=[];
+  },
+
+  _cancelMultiRecordingPlayback() {
+    const session=this._multiPlaybackSession;
+    if(!session)return;
+    this._multiPlaybackSession=null;
+    clearInterval(session.syncTimer);
+    this._clearMultiRecordingEntries(session);
     const grid=this.shadowRoot?.querySelector?.('#cam-grid');
     grid?.querySelector?.('#multi-recording-back-live')?.remove();
     if(grid)delete grid.dataset.multiRecording;
+  },
+
+  _addMultiRecordingBackButton(grid) {
+    if(!grid||grid.querySelector?.('#multi-recording-back-live'))return;
+    const back=document.createElement('button');
+    const backLabel=`Back to ${this._homeTabLabel()}`;back.id='multi-recording-back-live';back.type='button';back.textContent=backLabel;back.setAttribute('aria-label',backLabel);
+    back.style.cssText='position:absolute;left:12px;top:12px;z-index:90;min-height:36px;padding:7px 12px;border:1px solid rgba(255,255,255,.24);border-radius:999px;background:rgba(16,16,18,.78);color:#fff;font:650 12px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);cursor:pointer';
+    back.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();this._returnHome();});
+    grid.appendChild(back);
+  },
+
+  async _mountMultiRecordingEntries(session, slots) {
+    const cameras=this._config?.cameras||[];
+    const targets=(slots||[]).filter(slot=>slot && Number.isFinite(Number(slot.dataset?.camIndex)));
+    const entries=await Promise.all(targets.map(slot=>{
+      const index=Number(slot.dataset.camIndex);
+      const camera=cameras[index];
+      return camera?this._multiRecordingPrepareEntry(camera,index,slot,session):null;
+    }));
+    if(session!==this._multiPlaybackSession)return false;
+    session.entries=entries.filter(Boolean);
+    return true;
+  },
+
+  async _remountMultiRecordingPage() {
+    const session=this._multiPlaybackSession;
+    if(!session)return;
+    const grid=this.shadowRoot.querySelector('#cam-grid');
+    if(!grid)return;
+    this._clearMultiRecordingEntries(session);
+    await this._mountGrid({live:false});
+    if(session!==this._multiPlaybackSession)return;
+    this._addMultiRecordingBackButton(grid);
+    const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
+    await this._mountMultiRecordingEntries(session,slots);
+    if(session!==this._multiPlaybackSession)return;
+    const abs=this._multiRecordingCurrentTs(session);
+    if(Number.isFinite(abs))for(const entry of session.entries)this._multiRecordingSyncEntry(entry,abs,true);
   },
 
   async _showMultiRecording(target) {
@@ -64,15 +108,9 @@ export const multiviewControllerMethods = {
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
 
     const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
-    const back=document.createElement('button');
-    const backLabel=`Back to ${this._homeTabLabel()}`;back.id='multi-recording-back-live';back.type='button';back.textContent=backLabel;back.setAttribute('aria-label',backLabel);
-    back.style.cssText='position:absolute;left:12px;top:12px;z-index:90;min-height:36px;padding:7px 12px;border:1px solid rgba(255,255,255,.24);border-radius:999px;background:rgba(16,16,18,.78);color:#fff;font:650 12px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);cursor:pointer';
-    back.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();this._returnHome();});
-    grid.appendChild(back);
-
-    const entries=await Promise.all(this._config.cameras.map((camera,index)=>this._multiRecordingPrepareEntry(camera,index,slots[index],session)));
+    this._addMultiRecordingBackButton(grid);
+    await this._mountMultiRecordingEntries(session,slots);
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
-    session.entries=entries.filter(Boolean);
     session.clockBaseTs=t;
     session.clockStartedAt=performance.now();
     this._updateTimelinePlaybackTime(t);

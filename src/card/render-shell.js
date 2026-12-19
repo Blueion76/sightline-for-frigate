@@ -28,6 +28,7 @@ _renderShell() {
                 ${this._config.stream_resizable ? '<div class="stream-resize-grip" id="stream-resize-grip" aria-label="Resize video" role="separator"></div>' : ''}
               </div>
               <div id="cam-grid" style="display:none"></div>
+              <div class="grid-pager" id="grid-pager" hidden></div>
               <!-- sits below whichever of eng-wrap/cam-grid is visible, so it
                    survives the single↔grid display:none toggle without duplication -->
               <div class="stream-ctrl-bar" id="stream-ctrl-bar"></div>

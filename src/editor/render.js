@@ -1,6 +1,6 @@
 /** Render the visual editor form and bind its local controls. */
 import { DEFAULT_ROTATE_S } from '../constants.js';
-import { cap, escapeHtml } from '../helpers.js';
+import { cap, escapeHtml, normalizeMaxCameras, normalizeMultiviewSettings } from '../helpers.js';
 
 export const editorRenderMethods = {
 _render() {
@@ -14,6 +14,9 @@ _render() {
 
     const esc=escapeHtml;
     const opts = (sel) => entityList.map(e => `<option value="${esc(e)}" ${e===sel?'selected':''}>${esc(this._entityOptionLabel(e))}</option>`).join('');
+
+    const maxCameras = normalizeMaxCameras(this._config?.max_cameras);
+    const multiview = normalizeMultiviewSettings(this._config?.multiview);
 
     const camRows = cams.map((c,i) => `
       <div class="cam-block" data-row="${i}">
@@ -88,9 +91,14 @@ _render() {
 </style>
     <div class="ed-wrap ${editorDark?'dark':''}">
       <div>
-        <span class="field-label">Cameras (up to 4) ${entityList.length ? '<small style="font-weight:400;color:var(--ed-muted)">· Frigate cameras detected</small>' : ''}</span>
+        <span class="field-label">Cameras (up to ${maxCameras}) ${entityList.length ? '<small style="font-weight:400;color:var(--ed-muted)">· Frigate cameras detected</small>' : ''}</span>
         <div id="cam-list">${camRows}</div>
-        ${cams.length < 4 ? `<button class="add-btn" id="add-cam">+ Add camera</button>` : ''}
+        ${cams.length < maxCameras ? `<button class="add-btn" id="add-cam">+ Add camera</button>` : ''}
+        <label style="display:block;margin-top:10px">
+          <span class="field-label">Maximum configured cameras</span>
+          <input class="tf" id="max_cameras" type="number" min="1" max="64" value="${maxCameras}">
+        </label>
+        <small class="mini-help">Extra cameras above this limit are ignored. Raise it together with the Multiview page size only when the device can decode the extra streams.</small>
       </div>
 
       <div class="section">
@@ -150,6 +158,13 @@ _render() {
               <option value="1" ${Number(this._config?.grid_columns)===1?'selected':''}>One on all screens</option>
             </select>
           </label>
+        </div>
+        <div style="margin-top:8px">
+          <label class="chk-lbl"><input type="checkbox" id="multiview_pagination" ${multiview.pagination?'checked':''}> Paginate Multiview</label>
+          <label><span class="field-label">Cameras per Multiview page</span>
+            <input class="tf" id="multiview_page_size" type="number" min="1" max="24" value="${multiview.page_size}">
+          </label>
+          <small class="mini-help">Only the cameras on the current page mount live players. Previous/Next controls appear when more cameras are configured. Turn pagination off to mount every configured camera in one grid.</small>
         </div>
         <div style="margin-top:8px">
           <label class="chk-lbl"><input type="checkbox" name="rotate_on_load" id="rotate_on_load" ${rotateOnLoad?'checked':''} ${usableCamCount<2?'disabled':''}> Auto-rotate on load</label>
@@ -293,6 +308,11 @@ _render() {
       const customInput = this.querySelector('#aspect_ratio_custom');
       if (customInput) customInput.style.display = e.target.value === 'custom' ? 'block' : 'none';
     });
+    const paginationToggle = this.querySelector('#multiview_pagination');
+    const pageSizeInput = this.querySelector('#multiview_page_size');
+    const syncPageSizeEnabled = () => { if (pageSizeInput) pageSizeInput.disabled = paginationToggle ? !paginationToggle.checked : false; };
+    paginationToggle?.addEventListener('change', syncPageSizeEnabled);
+    syncPageSizeEnabled();
     // prevent click outside from closing select while user is choosing
     this.querySelectorAll('select').forEach(sel => sel.addEventListener('mousedown', e => e.stopPropagation()));
     // sync color picker label as user drags
