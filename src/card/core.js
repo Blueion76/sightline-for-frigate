@@ -62,6 +62,12 @@ setConfig(config) {
     const streamHeightNum=Number(config.stream_height);
     const { hidden_tabs: hiddenTabs, default_tab: defaultTab } = normalizeMediaTabs(config.hidden_tabs, config.default_tab || 'live');
 
+    const restart = this._started;
+    if (restart) {
+      this._stopCard();
+      this._activeCamIdx = 0;
+      this._camCache = {};
+    }
     this._config = {
       cameras,
       window_hours: Math.max(1,Math.min(720,Number(config.window_hours)||24)),
@@ -69,13 +75,17 @@ setConfig(config) {
       rotate_seconds: num(config.rotate_seconds,0,0,3600),
       rotate_on_load: config.rotate_on_load === true && cameras.length > 1,
       default_view: normalizeDefaultView(config.default_view, cameras.length),
+      stack_on_mobile: config.stack_on_mobile !== false,
+      grid_columns: Number(config.grid_columns) === 1 ? 1 : 2,
       hidden_tabs: hiddenTabs,
       default_tab: defaultTab,
       autoplay_latest_clip: config.autoplay_latest_clip === true,
       stream_height: Number.isFinite(streamHeightNum) && streamHeightNum>0 ? Math.max(20,Math.min(100,streamHeightNum)) : null,
-      stream_type: config.stream_type === 'hls' ? 'hls' : 'webrtc',
+      stream_type: ['hls','mse'].includes(config.stream_type) ? config.stream_type : 'webrtc',
       aspect_ratio: aspectValid ? rawAspect : 'auto',
       stream_resizable: config.stream_resizable === true,
+      live_zoom: config.live_zoom !== false,
+      live_fill_width: config.live_fill_width !== false,
       theme: ['light','dark','auto'].includes(config.theme) ? config.theme : 'dark',
       accent_color: config.accent_color || null,
       bg_color: config.bg_color || null,
@@ -94,18 +104,17 @@ setConfig(config) {
     for (const c of cameras) { if (!this._camCache[c.entity]) this._camCache[c.entity] = mkCamState(); }
     this._renderShell();
     this._setupMicrophoneDetection();
-    // A running card whose config now hides Live (for example while editing in
-    // the dashboard editor) must leave the Live view for a visible tab.
-    if (this._started && !this._galleryMode && this._liveTabHidden()) {
-      Promise.resolve().then(() => { if (!this._galleryMode && this._liveTabHidden()) this._setGalleryMode(this._config.default_tab); });
+    if (restart) {
+      this._started = true;
+      this._start();
     }
   },
 
 set hass(hass) {
     this._hass = hass;
-    if (!this._config) return;
+    if (!this._config || this._resumeOnConnect) return;
     if (!this._started) { this._started = true; this._start(); return; }
-    if (this._engine) {
+    if (this._engine?.localName === 'ha-camera-stream') {
       try { this._engine.hass = hass; } catch(_) {}
       const ent = this._activeCam?.entity;
       const newState = hass.states[ent]?.state;
@@ -234,8 +243,40 @@ _isEditorPreview() {
 getCardSize() { return 10; },
 getGridSize() { return { columns: 2, rows: 3 }; },
 
+connectedCallback() {
+    if (!this._resumeOnConnect) return;
+    this._resumeOnConnect = false;
+    this._renderShell();
+    if (this._hass) {
+      this._started = true;
+      this._start();
+    }
+  },
+
 disconnectedCallback() {
-    this._stopRotate(); this._cancelActivePlayback(); this._stopTalk();
+    this._resumeOnConnect = !!this._config;
+    this._stopCard();
+  },
+
+_stopCard() {
+    ++this._startSequence;
+    ++this._playSeq;
+    this._started = false;
+    this._stopRotate();
+    this._cancelActivePlayback();
+    this._unmountEngine();
+    this._clearGrid();
+    this._liveFitCleanup?.();
+    this._liveFitCleanup = null;
+    this._liveZoomDragCleanup?.();
+    this._playing = null;
+    this._playbackReturnViewMode = null;
+    this._initialMediaStateApplied = false;
+    this._viewMode = 'single';
+    this._eventsMode = 'camera';
+    this._galleryMode = '';
+    this._tab = 'live';
+    clearTimeout(this._rt);
     if (this._refresh) clearInterval(this._refresh);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);
     clearTimeout(this._timelineDataTimer); clearTimeout(this._timelineDynamicTimer); this._timelineDynamicTimer=null; this._timelineDynamicPending=false;
@@ -253,8 +294,10 @@ disconnectedCallback() {
   },
 
 async _start() {
+    const sequence = ++this._startSequence;
     if (this._configError || !this._activeCam?.entity) { this._renderAll(); return; }
     await this._discoverAll();
+    if (sequence !== this._startSequence) return;
     this._setupMicrophoneDetection();
     this._loadFrigateFilterMetadata();
     const now = Math.floor(Date.now()/1000);
@@ -265,9 +308,12 @@ async _start() {
     if (this._config.default_view === 'multiview' && this._config.cameras.length > 1) this._setViewMode('grid');
     // With Live hidden the startup tab rests on its newest item (paused), so
     // don't open a live stream only to replace it a moment later.
-    if (!this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (this._viewMode !== 'grid' && !this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (sequence !== this._startSequence) return;
     await this._loadWindow(true, true);
+    if (sequence !== this._startSequence) return;
     await this._applyInitialMediaState();
+    if (sequence !== this._startSequence) return;
     this._loadCalendar(); this._subscribe();
     this._refresh = setInterval(() => { if (this._isNowWindow()) this._loadWindow(true); this._loadFrigateFilterMetadata(); }, this._config.refresh_seconds*1000);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);

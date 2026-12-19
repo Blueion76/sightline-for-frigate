@@ -2,7 +2,7 @@
  * Card geometry, responsive sizing, stream resize behavior and layout synchronization.
  */
 import { VERSION, CARD_TAG, DAY, DEFAULT_ROTATE_S, ICONS, LABEL_COLORS, PALETTE, TIMELINE_GLYPHS, CAM_COLORS } from '../constants.js';
-import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName } from '../helpers.js';
+import { cap, parseWs, labelColor, timelineGlyph, mkCamState, camDisplayName, escapeHtml } from '../helpers.js';
 import { STYLES } from '../styles.js';
 
 // Prototype methods grouped by responsibility.
@@ -99,7 +99,9 @@ _applyCardStyle() {
     const wrap = this.shadowRoot.querySelector('#eng-wrap');
     const editorPreview = card.classList.contains('editor-preview') || this._isEditorPreview();
     if (wrap) {
-      wrap.style.setProperty('min-height','0','important');
+      // live/fit.js may raise the minimum so the picture spans the full width
+      // without cropping; keep that value instead of resetting it to 0.
+      wrap.style.setProperty('min-height', this._liveFitMinHeightCss?.() || '0', 'important');
       if (explicitHeight) {
         // The visual editor must remain usable, so show the requested height but
         // cap only the editor representation. Production/dashboard playback uses
@@ -369,7 +371,7 @@ _renderCamSwitcher() {
     el.style.display = '';
 
     const tabs = this._config.cameras.map((c,i) => {
-      const name = cap(camDisplayName(c));
+      const name = escapeHtml(cap(camDisplayName(c)));
       const active = this._viewMode === 'single' && i === this._activeCamIdx;
       const ok = this._hass?.states[c.entity]?.state !== 'unavailable';
       return `<button class="cam-tab ${active?'active':''}" data-camidx="${i}"><span class="cam-dot" style="color:${ok?'var(--c-on)':'var(--c-danger)'}">●</span> ${name}</button>`;

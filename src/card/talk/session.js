@@ -13,6 +13,10 @@ async _startTalk() {
     let mic;
     try {
       mic = await micPromise;
+      if (this._talkMicReadyPromise !== micPromise || !this._talkSpeaking) {
+        mic.getTracks().forEach(track => track.stop());
+        return;
+      }
       this._microphonePresent = !!mic?.getAudioTracks?.().length;
       this._micForbidden = false;
     } catch (err) {
@@ -47,6 +51,7 @@ async _startTalk() {
     // present before createOffer(). We do the same instead of renegotiating an
     // already-established peer connection.
     await this._mountGo2RTCVideo(mic);
+    if (this._talkMic !== mic || !this._go2rtcLive?.pc) return;
     this._talkPC=this._go2rtcLive?.pc||null; this._talkWS=this._go2rtcLive?.ws||null; this._talkUsingLivePC=true;
     this._talkConnected=true; this._talkState='connected';
     this._renderStreamCtrl(); this._startTalkWaveform();
@@ -76,7 +81,7 @@ async _waitForPeerUsable(pc, timeout=7000) {
     });
   },
 
-async _stopTalk() {
+async _stopTalk(restoreLive = true) {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     this._stopTalkWaveform();
     this._talkSpeaking=false; this._talkConnected=false; this._talkState='idle';
@@ -90,12 +95,13 @@ async _stopTalk() {
     this._talkPC=null; this._talkWS=null; this._talkUsingLivePC=false; this._talkSender=null;
     this._renderStreamCtrl();
 
-    // Re-establish ordinary receive-only live video after ending talkback.
-    // This is a separate negotiation and therefore cannot inherit the
-    // sendonly microphone transceiver from the previous session.
-    if(this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio && this._talkStreamName()) {
-      try { await this._mountGo2RTCVideo(null); }
-      catch(e) { console.warn('[Frigate] live restore after talkback failed',e); }
+    // Only an explicit end of Talk restores a stream. Camera switches,
+    // recording playback and card teardown own their next mount.
+    if (restoreLive && this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio) {
+      ++this._liveGeneration;
+      this._pendingLiveMount = null;
+      this._go2rtcMountPromise = null;
+      await this._mountEngine();
     }
   }
 };

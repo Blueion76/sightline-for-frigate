@@ -1,9 +1,9 @@
-// Sightline for Frigate v1.1.6
+// Sightline for Frigate v1.2.0
 // Generated from src/ by scripts/build.mjs. Do not edit dist directly.
 
 // ── src/constants.js ──
 // Shared constants and icon definitions.
-const VERSION = '1.1.6';
+const VERSION = '1.2.0';
 
 const CARD_TAG = 'sightline-card';
 
@@ -71,6 +71,14 @@ const CAM_COLORS = ['rgba(10,132,255,.5)','rgba(255,159,10,.5)','rgba(48,209,88,
 // ── src/helpers.js ──
 /** Shared stateless helpers used by card, timeline and camera modules. */
 // Shared stateless helpers used across card modules.
+
+// Escape a value for interpolation into HTML text or a double-quoted attribute.
+// Every value that originates from Frigate (labels, sub_labels, face names,
+// zones, review titles, event/camera ids) or from card config must pass through
+// this before it is placed into an innerHTML template string.
+const HTML_ESCAPES = { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' };
+function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]); }
+
 function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
 function parseWs(r) { if (typeof r === 'string') { try { return JSON.parse(r); } catch(_) { return []; } } return r; }
@@ -269,6 +277,18 @@ const STYLES = `
      this card's dedicated iOS fullscreen buttons entirely. */
   #engine>video::-webkit-media-controls-fullscreen-button{display:none!important;}
   #engine{position:absolute;inset:0;}
+  /* live pinch zoom (live/zoom.js): one-finger drags still scroll the page at
+     1x; the browser's own pinch-zoom is handed to the card instead. */
+  #eng-wrap.live-zoom-enabled:not(:has(#viewer[style*="display: flex"])) {touch-action:pan-x pan-y;}
+  #eng-wrap.live-zoomed:not(:has(#viewer[style*="display: flex"])) {touch-action:none;cursor:grab;}
+  #eng-wrap.live-zoomed.live-zoom-dragging{cursor:grabbing;}
+  #eng-wrap .live-zoom-reset{position:absolute;z-index:18;top:8px;left:8px;display:inline-flex;align-items:center;gap:6px;
+    height:28px;padding:0 10px;border:0;border-radius:14px;background:rgba(28,28,30,.72);color:#fff;
+    font:600 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);}
+  #eng-wrap .live-zoom-reset b{font-weight:400;opacity:.8;}
+  #eng-wrap .live-zoom-reset[hidden],
+  #eng-wrap #engine[style*="display: none"] ~ .live-zoom-reset{display:none;}
   #engine ha-camera-stream,#engine ha-hls-player{width:100%;height:100%;display:block;}
   .viewer{position:absolute;inset:0;background:#000;display:flex;align-items:center;justify-content:center;z-index:var(--z-controls);}
   .viewer video,.viewer img.snap{width:100%;height:100%;object-fit:contain;background:#000;}
@@ -2285,7 +2305,7 @@ ${STYLES}
   z-index:9 !important;
   overflow:visible !important;
 }
-.card .t-ev .t-duration{
+.card .tl-track > .t-duration{
   position:absolute;
   left:calc(var(--tl-rail) - 3px);
   top:0;
@@ -2419,7 +2439,7 @@ ${STYLES}
 }
 
 /* monochrome timeline glyphs + no sticky edge events. */
-.card .t-ev .t-duration{
+.card .tl-track > .t-duration{
   width:3px !important;
   left:calc(var(--tl-rail) - 1px) !important;
   background:rgba(245,245,247,.28) !important;
@@ -2508,10 +2528,11 @@ ${STYLES}
   --tl-dot-size:15px;
   --tl-content:calc(var(--tl-rail) + var(--tl-event-lane));
 }
-.card .t-ev .t-duration{
+.card .tl-track > .t-duration{
   left:calc(var(--tl-rail) - 5px) !important;
   width:10px !important;
-  min-height:8px !important;
+  min-height:0 !important;
+  z-index:8;
   border-radius:999px !important;
   background:#4b9cf5 !important;
   box-shadow:none !important;
@@ -3477,6 +3498,22 @@ ${STYLES}
 .card #eng-wrap:-webkit-full-screen,
 .card #eng-wrap.live-pseudo-fullscreen{height:100vh !important;height:100dvh !important;max-height:none !important;}
 
+/* Preserve the usual fullscreen grid. A height limit scrolls the stack
+   instead of reducing the aspect ratio of each live or recorded tile. */
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)){
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:none !important;
+  grid-auto-rows:max-content;
+  align-content:start;
+  aspect-ratio:auto !important;
+  overflow-y:auto !important;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) .grid-slot:not(:is(:fullscreen,:-webkit-full-screen)){
+  aspect-ratio:var(--stream-ar,16/9) !important;
+  min-width:0;
+}
+.card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) > [data-grid-filler]{display:none;}
+
 `;
 
 // ── src/utils/apply-method-groups.js ──
@@ -3572,6 +3609,8 @@ function initializeCardState(card) {
   card._hass = null;
   card._config = null;
   card._started = false;
+  card._startSequence = 0;
+  card._resumeOnConnect = false;
   card._unsub = null;
 
   // Camera selection and per-camera caches.
@@ -3663,7 +3702,8 @@ function initializeCardState(card) {
 
   // Live video / fullscreen state.
   card._engine = null;
-  card._streamMuted = true;
+  card._liveGeneration = 0;
+  card._pendingLiveMount = null;
   card._go2rtcMountPromise = null;
   card._go2rtcLive = null;
   card._liveAudioEnabled = false;
@@ -3671,6 +3711,16 @@ function initializeCardState(card) {
   card._liveFsMirror = null;
   card._liveFsRecoverySeq = 0;
   card._livePseudoFullscreen = false;
+
+  // Live view pinch zoom (fractions of the player box; see live/zoom.js).
+  card._liveZoom = { scale: 1, tx: 0, ty: 0 };
+  card._liveZoomGesture = null;
+  card._liveZoomSuppressClick = false;
+  card._liveZoomEntity = null;
+
+  // Live fill-width sizing (see live/fit.js).
+  card._liveFitMinPx = 0;
+  card._liveFitCleanup = null;
   card._rtcDebug = { answer: '', candidates: [], tracks: [], errors: [] };
 
   // Two-way audio / microphone state.
@@ -3754,6 +3804,12 @@ setConfig(config) {
     const streamHeightNum=Number(config.stream_height);
     const { hidden_tabs: hiddenTabs, default_tab: defaultTab } = normalizeMediaTabs(config.hidden_tabs, config.default_tab || 'live');
 
+    const restart = this._started;
+    if (restart) {
+      this._stopCard();
+      this._activeCamIdx = 0;
+      this._camCache = {};
+    }
     this._config = {
       cameras,
       window_hours: Math.max(1,Math.min(720,Number(config.window_hours)||24)),
@@ -3761,13 +3817,17 @@ setConfig(config) {
       rotate_seconds: num(config.rotate_seconds,0,0,3600),
       rotate_on_load: config.rotate_on_load === true && cameras.length > 1,
       default_view: normalizeDefaultView(config.default_view, cameras.length),
+      stack_on_mobile: config.stack_on_mobile !== false,
+      grid_columns: Number(config.grid_columns) === 1 ? 1 : 2,
       hidden_tabs: hiddenTabs,
       default_tab: defaultTab,
       autoplay_latest_clip: config.autoplay_latest_clip === true,
       stream_height: Number.isFinite(streamHeightNum) && streamHeightNum>0 ? Math.max(20,Math.min(100,streamHeightNum)) : null,
-      stream_type: config.stream_type === 'hls' ? 'hls' : 'webrtc',
+      stream_type: ['hls','mse'].includes(config.stream_type) ? config.stream_type : 'webrtc',
       aspect_ratio: aspectValid ? rawAspect : 'auto',
       stream_resizable: config.stream_resizable === true,
+      live_zoom: config.live_zoom !== false,
+      live_fill_width: config.live_fill_width !== false,
       theme: ['light','dark','auto'].includes(config.theme) ? config.theme : 'dark',
       accent_color: config.accent_color || null,
       bg_color: config.bg_color || null,
@@ -3786,18 +3846,17 @@ setConfig(config) {
     for (const c of cameras) { if (!this._camCache[c.entity]) this._camCache[c.entity] = mkCamState(); }
     this._renderShell();
     this._setupMicrophoneDetection();
-    // A running card whose config now hides Live (for example while editing in
-    // the dashboard editor) must leave the Live view for a visible tab.
-    if (this._started && !this._galleryMode && this._liveTabHidden()) {
-      Promise.resolve().then(() => { if (!this._galleryMode && this._liveTabHidden()) this._setGalleryMode(this._config.default_tab); });
+    if (restart) {
+      this._started = true;
+      this._start();
     }
   },
 
 set hass(hass) {
     this._hass = hass;
-    if (!this._config) return;
+    if (!this._config || this._resumeOnConnect) return;
     if (!this._started) { this._started = true; this._start(); return; }
-    if (this._engine) {
+    if (this._engine?.localName === 'ha-camera-stream') {
       try { this._engine.hass = hass; } catch(_) {}
       const ent = this._activeCam?.entity;
       const newState = hass.states[ent]?.state;
@@ -3926,8 +3985,40 @@ _isEditorPreview() {
 getCardSize() { return 10; },
 getGridSize() { return { columns: 2, rows: 3 }; },
 
+connectedCallback() {
+    if (!this._resumeOnConnect) return;
+    this._resumeOnConnect = false;
+    this._renderShell();
+    if (this._hass) {
+      this._started = true;
+      this._start();
+    }
+  },
+
 disconnectedCallback() {
-    this._stopRotate(); this._cancelActivePlayback(); this._stopTalk();
+    this._resumeOnConnect = !!this._config;
+    this._stopCard();
+  },
+
+_stopCard() {
+    ++this._startSequence;
+    ++this._playSeq;
+    this._started = false;
+    this._stopRotate();
+    this._cancelActivePlayback();
+    this._unmountEngine();
+    this._clearGrid();
+    this._liveFitCleanup?.();
+    this._liveFitCleanup = null;
+    this._liveZoomDragCleanup?.();
+    this._playing = null;
+    this._playbackReturnViewMode = null;
+    this._initialMediaStateApplied = false;
+    this._viewMode = 'single';
+    this._eventsMode = 'camera';
+    this._galleryMode = '';
+    this._tab = 'live';
+    clearTimeout(this._rt);
     if (this._refresh) clearInterval(this._refresh);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);
     clearTimeout(this._timelineDataTimer); clearTimeout(this._timelineDynamicTimer); this._timelineDynamicTimer=null; this._timelineDynamicPending=false;
@@ -3945,8 +4036,10 @@ disconnectedCallback() {
   },
 
 async _start() {
+    const sequence = ++this._startSequence;
     if (this._configError || !this._activeCam?.entity) { this._renderAll(); return; }
     await this._discoverAll();
+    if (sequence !== this._startSequence) return;
     this._setupMicrophoneDetection();
     this._loadFrigateFilterMetadata();
     const now = Math.floor(Date.now()/1000);
@@ -3957,9 +4050,12 @@ async _start() {
     if (this._config.default_view === 'multiview' && this._config.cameras.length > 1) this._setViewMode('grid');
     // With Live hidden the startup tab rests on its newest item (paused), so
     // don't open a live stream only to replace it a moment later.
-    if (!this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (this._viewMode !== 'grid' && !this._shouldShowHomeMedia?.(this._config.default_tab)) await this._mountEngine();
+    if (sequence !== this._startSequence) return;
     await this._loadWindow(true, true);
+    if (sequence !== this._startSequence) return;
     await this._applyInitialMediaState();
+    if (sequence !== this._startSequence) return;
     this._loadCalendar(); this._subscribe();
     this._refresh = setInterval(() => { if (this._isNowWindow()) this._loadWindow(true); this._loadFrigateFilterMetadata(); }, this._config.refresh_seconds*1000);
     if (this._timelineClockTimer) clearInterval(this._timelineClockTimer);
@@ -3987,7 +4083,8 @@ async _discoverOne(entity) {
     const cache = this._camCache[entity] || mkCamState();
     if (cache.discovered) return;
     const ent = this._hass.states[entity]; if (!ent) return;
-    cache.clientId = ent.attributes?.client_id || ent.attributes?.mqtt_client_id || 'frigate';
+    const camera = this._config.cameras.find(c => c.entity === entity);
+    cache.clientId = camera?.frigate_client_id || ent.attributes?.client_id || ent.attributes?.mqtt_client_id || this._config.frigate_client_id || 'frigate';
     cache.cam = ent.attributes?.camera_name || entity.replace(/^camera\./,'');
     cache.discovered = true;
     this._camCache[entity] = cache;
@@ -3997,10 +4094,134 @@ _streamStateObj(entity) {
     const raw = this._hass.states[entity]; if (!raw) return null;
     const attrs = { ...raw.attributes };
     if (this._config.stream_type === 'hls') delete attrs.frontend_stream_type;
-    else attrs.frontend_stream_type = 'web_rtc';
+    else if (this._config.stream_type === 'webrtc') attrs.frontend_stream_type = 'web_rtc';
     return { ...raw, attributes: attrs };
   }
 };
+
+// ── src/card/live/mse.js ──
+/**
+ * One go2rtc fragmented-MP4 stream per live tile. The server replies with the
+ * actual MP4 MIME type, then sends the init segment and media as binary frames.
+ * Authentication is supplied by the card's existing signed Frigate proxy.
+ */
+const MSE_CODECS = [
+  'avc1.640029', 'avc1.64002A', 'avc1.640033', 'hvc1.1.6.L153.B0',
+  'mp4a.40.2', 'mp4a.40.5', 'flac', 'opus',
+];
+
+function openMseStream(video, signUrl, onFailure) {
+  const Managed = globalThis.ManagedMediaSource;
+  const Source = Managed || globalThis.MediaSource;
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  const queue = [];
+  let queuedBytes = 0;
+  let source, socket, buffer, objectUrl, watchdog;
+  let stopped = false;
+  let requested = false;
+
+  function close() {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(watchdog);
+    listeners.abort();
+    queue.length = 0;
+    socket?.close();
+    video.pause();
+    video.srcObject = null;
+    video.removeAttribute('src');
+    video.load();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+
+  function fail() {
+    if (stopped) return;
+    close();
+    onFailure();
+  }
+
+  // Serialize appends and eviction. SourceBuffer rejects both while updating.
+  function drain() {
+    if (stopped || !buffer || buffer.updating) return;
+    try {
+      const ranges = buffer.buffered;
+      if (ranges.length) {
+        const end = ranges.end(ranges.length - 1);
+        if (!video.paused && end - video.currentTime > 4) video.currentTime = Math.max(0, end - 0.5);
+        if (end - ranges.start(0) > 30) {
+          buffer.remove(0, end - 15);
+          return;
+        }
+      }
+      if (queue.length) {
+        const next = queue.shift();
+        queuedBytes -= next.byteLength;
+        buffer.appendBuffer(next);
+      }
+    } catch { fail(); }
+  }
+
+  async function start() {
+    const codecs = MSE_CODECS.filter(codec => Source?.isTypeSupported?.(`video/mp4; codecs="${codec}"`));
+    if (!codecs.some(codec => /^(avc1|hvc1)\./.test(codec))) throw new Error('MSE video unavailable');
+    const { url } = await signUrl();
+    if (stopped) return;
+    source = new Source();
+    socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    const request = () => {
+      if (stopped || requested || source.readyState !== 'open' || socket.readyState !== WebSocket.OPEN) return;
+      requested = true;
+      try { socket.send(JSON.stringify({ type: 'mse', value: codecs.join(',') })); }
+      catch { fail(); }
+    };
+    source.addEventListener('sourceopen', request, options);
+    source.addEventListener('sourceclose', fail, options);
+    socket.addEventListener('open', request, options);
+    socket.addEventListener('close', fail, options);
+    socket.addEventListener('error', fail, options);
+    video.addEventListener('error', fail, options);
+    video.addEventListener('loadeddata', () => clearTimeout(watchdog), options);
+    socket.addEventListener('message', ({ data }) => {
+      try {
+        if (typeof data === 'string') {
+          const msg = JSON.parse(data);
+          if (msg.type === 'error') return fail();
+          if (msg.type !== 'mse') return;
+          if (buffer || !/^video\/mp4\b/i.test(msg.value) || !Source.isTypeSupported(msg.value)) return fail();
+          buffer = source.addSourceBuffer(msg.value);
+          buffer.addEventListener('error', fail, options);
+          buffer.addEventListener('updateend', drain, options);
+          return;
+        }
+        // A slow decoder must not accumulate unbounded video in the dashboard.
+        if (!buffer || !(data instanceof ArrayBuffer) || queue.length >= 512 ||
+            queuedBytes + data.byteLength > 8 * 1024 * 1024) return fail();
+        queue.push(data);
+        queuedBytes += data.byteLength;
+        drain();
+      } catch { fail(); }
+    }, options);
+    if (Managed) {
+      video.disableRemotePlayback = true;
+      video.srcObject = source;
+    } else {
+      objectUrl = URL.createObjectURL(source);
+      video.src = objectUrl;
+    }
+    video.play().catch(() => {
+      if (!stopped && !video.muted) {
+        video.muted = true;
+        video.play().catch(() => {});
+      }
+    });
+  }
+
+  watchdog = setTimeout(fail, 12000);
+  start().catch(fail);
+  return close;
+}
 
 // ── src/card/live/engine.js ──
 /**
@@ -4011,6 +4232,13 @@ _streamStateObj(entity) {
  */
 const liveEngineMethods = {
 _unmountEngine() {
+    ++this._liveGeneration;
+    this._liveZoomDragCleanup?.();
+    this._liveZoomGesture = null;
+    this._pendingLiveMount = null;
+    this._go2rtcMountPromise = null;
+    if (this._talkMic || this._talkSpeaking || this._talkMicReadyPromise) this._stopTalk(false);
+    else this._destroyGo2RTCLive();
     ++this._liveFsRecoverySeq;
     if (this._liveFsCleanup) {
       try { this._liveFsCleanup(); } catch (_) {}
@@ -4026,15 +4254,94 @@ _unmountEngine() {
     this._livePseudoFullscreen=false;
     this._removeLiveFsMirror();
     const engine = this.shadowRoot?.querySelector('#engine');
-    if (engine) engine.innerHTML = '';
+    this._closeMse(engine);
+    if (engine) engine.replaceChildren();
     this._engine = null;
+    this._applyLiveFit?.();
   },
 
-async _mountEngine() {
-    const slot = this.shadowRoot.querySelector('#engine'); if (!slot) return;
-    const entity = this._activeCam?.entity; if (!entity) return;
+_closeMse(slot) {
+    if (!slot?._closeMse) return;
+    slot._closeMse();
+    delete slot._closeMse;
+  },
+
+_clearGrid() {
+    const grid = this.shadowRoot?.querySelector('#cam-grid');
+    if (!grid) return;
+    for (const slot of grid.children) this._closeMse(slot);
+    grid.replaceChildren();
+  },
+
+// A tile owns only its own socket. A failed stream can fall back independently,
+// leaving the remaining tiles, labels and fullscreen controls in place.
+_mountCameraPlayer(slot, camera, grid = false, useMse = false) {
+    this._closeMse(slot);
+    const player = document.createElement(useMse ? 'video' : 'ha-camera-stream');
+    player.controls = !grid;
+    player.muted = grid || !this._liveAudioEnabled;
+    player.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain' +
+      (grid ? ';pointer-events:none' : '');
+    if (useMse) {
+      player.autoplay = true;
+      player.playsInline = true;
+    } else {
+      const stateObj = this._streamStateObj(camera.entity);
+      if (!stateObj) {
+        if (!grid) {
+          slot.textContent = 'Camera entity unavailable';
+          this._engine = null;
+          this._renderStreamCtrl();
+        }
+        return;
+      }
+      player.hass = this._hass;
+      player.stateObj = stateObj;
+    }
+    if (grid) {
+      slot.querySelector('video, ha-camera-stream')?.remove();
+      slot.prepend(player);
+    } else {
+      slot.replaceChildren(player);
+      this._engine = player;
+      this._wireLiveFsNudge(player);
+      this._renderStreamCtrl();
+    }
+    if (useMse) {
+      const sign = () => this._signFrigateWsUrl(this._go2rtcEndpoint(camera), this._talkStreamName(camera));
+      slot._closeMse = openMseStream(player, sign, () => {
+        if (player.parentNode === slot) this._mountCameraPlayer(slot, camera, grid);
+      });
+    }
+  },
+
+_mountEngine() {
+    const slot = this.shadowRoot.querySelector('#engine');
+    const camera = this._activeCam;
+    if (!slot || !camera?.entity || this._viewMode === 'grid' || this._playing) return;
+    // Coalesce Live / camera-tab requests while the first is still signing.
+    const pending = this._pendingLiveMount;
+    if (pending?.camera === camera && pending.slot === slot) return pending.promise;
+    const promise = this._startLiveEngine(slot, camera, this._liveGeneration).finally(() => {
+      if (this._pendingLiveMount?.promise === promise) this._pendingLiveMount = null;
+    });
+    this._pendingLiveMount = { camera, slot, promise };
+    return promise;
+  },
+
+async _startLiveEngine(slot, camera, generation) {
+    const entity = camera.entity;
+    // A different camera starts unzoomed; remounting the same camera (Talk,
+    // returning from playback, iOS fullscreen recovery) keeps the framing.
+    if (this._liveZoomEntity !== entity) { this._liveZoomEntity = entity; this._resetLiveZoom(); }
+    this._closeMse(slot);
     slot.innerHTML = '<div class="ph skel-stream"></div>';
     this._engine = null;
+
+    if (this._config.stream_type === 'mse' && !this._talkSpeaking) {
+      this._mountCameraPlayer(slot, camera, false, true);
+      return;
+    }
 
     // When two-way audio is enabled and a go2rtc source is configured, use the
     // same Frigate-proxied go2rtc WebRTC session for video, camera audio and microphone send.
@@ -4049,29 +4356,17 @@ async _mountEngine() {
         if (this._talkSpeaking && this._talkMicReadyPromise) {
           try { await this._talkMicReadyPromise; } catch (_) {}
         }
+        if (generation !== this._liveGeneration) return;
         await this._mountGo2RTCVideo(this._talkSpeaking ? this._talkMic : null);
         return;
       } catch (e) {
+        if (generation !== this._liveGeneration) return;
         console.warn('[Frigate] go2rtc live provider failed, falling back to HA camera stream', e);
         this._destroyGo2RTCLive();
       }
     }
 
-    const stateObj = this._streamStateObj(entity);
-    if (!stateObj) return;
-    const s = document.createElement('ha-camera-stream');
-    s.hass = this._hass;
-    s.stateObj = stateObj;
-    s.controls = true;
-    s.muted = this._streamMuted;
-    s.style.cssText = 'width:100%;height:100%;display:block';
-    slot.innerHTML = ''; slot.appendChild(s);
-    this._engine = s;
-    // iOS native video fullscreen can interrupt a live WebRTC MediaStream.
-    // Wire the nested HA player as soon as it exists; the helper retries until
-    // ha-camera-stream has created its internal <video> element.
-    this._wireLiveFsNudge(s);
-    this._renderStreamCtrl();
+    this._mountCameraPlayer(slot, camera);
   }
 };
 
@@ -4156,24 +4451,43 @@ _rtcSdpSummary(sdp) {
     return media.join('\n');
   },
 
-_go2rtcEndpoint() {
+_go2rtcEndpoint(camera = this._activeCam) {
     // Browser-side live WebRTC is always routed through the Frigate Home
     // Assistant integration. Never honor a direct go2rtc/Frigate host URL:
     // doing so breaks remote access, SSL/auth setups, HA Companion networking,
     // and multi-instance routing.
-    const discovered=this._cc?.()?.clientId;
-    const clientId = this._activeCam?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
+    const discovered = this._camCache[camera?.entity]?.clientId;
+    const clientId = camera?.frigate_client_id || discovered || this._config.frigate_client_id || 'frigate';
     return `${location.origin.replace(/^http/i,'ws')}/api/frigate/${encodeURIComponent(String(clientId))}/go2rtc/ws/api/ws`;
   },
 
 async _mountGo2RTCVideo(microphoneStream=null) {
+    const generation=this._liveGeneration;
+    const current=()=>generation===this._liveGeneration;
     // A lifecycle/render-triggered remount must inherit the active Talk
     // microphone. Otherwise it can replace a working sendonly peer with a
     // receive-only peer, which is exactly what the iOS diagnostic exposed.
     if (!microphoneStream && this._talkSpeaking && this._talkMic) microphoneStream=this._talkMic;
     if (this._go2rtcMountPromise) {
       try { await this._go2rtcMountPromise; } catch (_) {}
-      if (this._go2rtcLive?.pc && (!microphoneStream || this._microphoneTransceiver)) return this._go2rtcLive.video;
+      if (!current()) return;
+      // Reuse the session we just waited for only when it serves the camera
+      // that is active now. A second _mountEngine() (e.g. _showLive() while
+      // `_engine` is still null during negotiation) has already replaced its
+      // <video> with the loading placeholder, so put the live video back;
+      // returning the detached element left the card on the placeholder forever.
+      const live=this._go2rtcLive;
+      if (live?.pc && live.src===this._talkStreamName() && (!live.endpoint || live.endpoint===this._go2rtcEndpoint()) &&
+          (!microphoneStream || this._microphoneTransceiver)) {
+        const slot=this.shadowRoot?.querySelector('#engine');
+        if (slot && live.video && live.video.parentNode!==slot) {
+          slot.replaceChildren(live.video);
+          try { const p=live.video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
+        }
+        this._engine=live.video;
+        this._renderStreamCtrl?.();
+        return live.video;
+      }
     }
     const runMount = async () => {
     const slot=this.shadowRoot.querySelector('#engine');
@@ -4184,6 +4498,7 @@ async _mountGo2RTCVideo(microphoneStream=null) {
     // context on Safari/iOS (and can also interrupt desktop autoplay).  The
     // same media element can safely receive the new WebRTC MediaStream after
     // the microphone-enabled peer is negotiated.
+    this._closeMse?.(slot);
     const existingVideo = slot.querySelector('video');
     this._destroyGo2RTCLive(!!existingVideo);
     const video=existingVideo || document.createElement('video');
@@ -4208,34 +4523,17 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 
     const endpoint=this._go2rtcEndpoint(); const src=this._talkStreamName();
     if(!endpoint || !src) throw new Error('Missing go2rtc endpoint or stream');
-    let signedWs;
-    try {
-      signedWs=await this._signFrigateWsUrl(endpoint,src);
-    } catch (e) {
-      throw e;
-    }
-    const wsUrl=signedWs.url;
-    this._rtcDbg('WS CONSTRUCTOR INPUT', {
-      url:this._rtcRedactUrl(wsUrl),
-      endpoint:this._rtcRedactUrl(endpoint),
-      stream:src,
-      authMode:signedWs.authMode,
-      signedPath: signedWs.authMode==='ha_signed_path' ? '[present]' : null,
-      pageOrigin:location.origin,
-      pageProtocol:location.protocol,
-      pageHref:location.href.split('#')[0],
-      sameOrigin:(()=>{try{return new URL(endpoint).origin===location.origin.replace(/^http/i,'ws')}catch(_){return null}})(),
-      cookiesPresent:!!document.cookie,
-      cookieNames:document.cookie ? document.cookie.split(';').map(x=>x.split('=')[0].trim()).filter(Boolean) : []
-    });
     let ws;
     try {
-      ws=new WebSocket(wsUrl);
+      const signedWs=await this._signFrigateWsUrl(endpoint,src);
+      if (!current()) { pc.close(); return; }
+      ws=new WebSocket(signedWs.url);
     } catch (e) {
+      pc.close();
       throw e;
     }
     ws.binaryType='arraybuffer';
-    this._go2rtcLive={video,pc,ws,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
+    this._go2rtcLive={video,pc,ws,src,endpoint,stream:null,microphoneStream}; this._engine=video; this._talkPC=pc; this._talkWS=ws; this._talkUsingLivePC=true;
     video.setAttribute('playsinline','');
     video.setAttribute('webkit-playsinline','');
     // Native AVPlayer fullscreen is unreliable for a video.srcObject WebRTC
@@ -4248,59 +4546,79 @@ async _mountGo2RTCVideo(microphoneStream=null) {
       if(!ev.candidate && ws.readyState===WebSocket.OPEN) ws.send(JSON.stringify({type:'webrtc/candidate',value:''}));
     });
 
-    pc.addEventListener('connectionstatechange',()=>{
-      if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-      if(pc.connectionState==='connected') {
-        const tx=pc.getTransceivers();
-        const tracks=tx.filter(tr=>tr.currentDirection==='recvonly').map(tr=>tr.receiver.track).filter(Boolean);
-        this._rtcDebug.tracks=tracks.map(t=>({kind:t.kind,id:t.id,readyState:t.readyState,muted:t.muted,enabled:t.enabled}));
-        const video2=document.createElement('video');
-        video2.autoplay=true; video2.playsInline=true; video2.muted=true; video2.preload='auto';
-        video2.addEventListener('loadeddata',()=>{
-          if(!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-          const stream=video2.srcObject; if(!(stream instanceof MediaStream)) { this._rtcDbg('TEMP VIDEO has no MediaStream'); return; }
-          this._go2rtcLive.stream=stream; this._liveAudioAvailable=stream.getAudioTracks().length>0;
-          video.srcObject=stream;
-          video.muted=!this._liveAudioEnabled;
-          video.volume=1;
-          video.setAttribute('playsinline','');
-          video.play().catch(()=>{});
-          if (this._liveAudioEnabled) {
-            // If iOS replaced the media element during Talk startup, retry
-            // playback on the next media-ready tick without introducing a
-            // second audio control.
-            const resumeAudio = () => {
-              if (!this._go2rtcLive || this._go2rtcLive.pc!==pc) return;
-              try { video.muted=false; video.volume=1; const p=video.play(); if(p?.catch)p.catch(()=>{}); } catch (_) {}
-            };
-            video.addEventListener('canplay', resumeAudio, {once:true});
-            video.addEventListener('loadedmetadata', resumeAudio, {once:true});
-            setTimeout(resumeAudio, 250);
-          }
-          video2.srcObject=null; this._renderStreamCtrl();
-        },{once:true});
-        video2.srcObject=new MediaStream(tracks);
-        video2.play().catch(()=>{});
-      } else if(pc.connectionState==='failed' || pc.connectionState==='disconnected') {
-        pc.close();
-        this._setStatusOverlay('error','Live stream disconnected','Unable to maintain the go2rtc WebRTC connection.',{retry:true,retryHandler:()=>this._mountGo2RTCVideo(this._talkMic)});
+    // A signaling answer alone does not establish a working video path. A
+    // remote dashboard can reach the proxy while the media connection fails.
+    const live = this._go2rtcLive;
+    const fallback = () => {
+      if (!current() || this._go2rtcLive !== live) return;
+      this._unmountEngine();
+      this._mountCameraPlayer(slot, this._activeCam);
+    };
+    const receivedFrame = () => {
+      if (video.videoWidth && video.readyState >= 2) clearTimeout(live.frameTimer);
+    };
+    live.frameTimer = setTimeout(fallback, 15000);
+    live.cleanup = () => {
+      clearTimeout(live.frameTimer);
+      clearTimeout(live.disconnectTimer);
+      video.removeEventListener('loadeddata', receivedFrame);
+      video.removeEventListener('playing', receivedFrame);
+    };
+    video.addEventListener('loadeddata', receivedFrame);
+    video.addEventListener('playing', receivedFrame);
+    pc.addEventListener('connectionstatechange', () => {
+      if (this._go2rtcLive !== live) return;
+      clearTimeout(live.disconnectTimer);
+      if (pc.connectionState === 'failed') return fallback();
+      if (pc.connectionState === 'disconnected') {
+        live.disconnectTimer = setTimeout(fallback, 5000);
+        return;
       }
+      if (pc.connectionState !== 'connected' || live.stream) return;
+      const tracks = pc.getTransceivers()
+        .filter(tr => ['recvonly', 'sendrecv'].includes(tr.currentDirection))
+        .map(tr => tr.receiver.track).filter(Boolean);
+      if (!tracks.some(t => t.kind === 'video')) return fallback();
+      // Attach directly to the visible element. Some browsers never dispatch
+      // loadeddata on the detached staging video used by earlier versions.
+      live.stream = new MediaStream(tracks);
+      this._liveAudioAvailable = live.stream.getAudioTracks().length > 0;
+      video.srcObject = live.stream;
+      video.muted = !this._liveAudioEnabled;
+      video.play().catch(() => {
+        if (this._go2rtcLive !== live || video.muted) return;
+        video.muted = true;
+        video.play().catch(() => {});
+      });
+      this._renderStreamCtrl();
     });
 
     let remoteDescriptionSet=false; const pendingCandidates=[];
     let answerResolve,answerReject; const answerPromise=new Promise((resolve,reject)=>{answerResolve=resolve;answerReject=reject;});
+    live.cancel = () => answerReject(new Error('Live session replaced'));
     ws.addEventListener('message',async ev=>{
-      if(typeof ev.data!=='string') return;
+      if(this._go2rtcLive!==live || typeof ev.data!=='string') return;
       try { const msg=JSON.parse(ev.data);
         if(msg.type==='webrtc/candidate') { if(!msg.value) {this._rtcDbg('remote ICE end'); return;} const candidate={candidate:msg.value,sdpMid:'0'}; this._rtcDebug.candidates.push({direction:'in',candidate}); if(remoteDescriptionSet){try{await pc.addIceCandidate(candidate);this._rtcDbg('remote ICE added');}catch(e){this._rtcDbg('remote ICE add FAILED',e);}} else pendingCandidates.push(candidate); }
         else if(msg.type==='webrtc/answer') { this._rtcDebug.answer=this._rtcSdpSummary(msg.value); try{await pc.setRemoteDescription({type:'answer',sdp:msg.value}); this._rtcDbg('remote description set',{type:pc.remoteDescription?.type,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,kind:t.receiver.track?.kind,track:t.receiver.track?.id,senderKind:t.sender.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); remoteDescriptionSet=true; while(pendingCandidates.length){const c=pendingCandidates.shift(); try{await pc.addIceCandidate(c);this._rtcDbg('queued ICE added');}catch(e){this._rtcDbg('queued ICE FAILED',e);}} answerResolve();}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('setRemoteDescription FAILED',e);answerReject(e);} }
         else if(msg.type==='error') {this._rtcDebug.errors.push({go2rtc:msg.value}); this._rtcDbg('GO2RTC ERROR',msg.value); answerReject(new Error(msg.value||'go2rtc signaling error'));}
       } catch(e){ console.warn('[Frigate] go2rtc signaling message',e); }
     });
-    ws.addEventListener('open',async()=>{try{this._rtcDbg('WS OPEN',{url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode,readyState:ws.readyState,readyStateName:'OPEN',elapsedMs:Math.round(performance.now()-((this._rtcDebug?.started||Date.now())))}); const offer=await pc.createOffer(); this._rtcDebug.offer=this._rtcSdpSummary(offer.sdp); this._rtcDbg('OFFER CREATED',{sdpSummary:this._rtcDebug.offer,transceivers:pc.getTransceivers().map((t,i)=>({i,mid:t.mid,direction:t.direction,currentDirection:t.currentDirection,senderKind:t.sender.track?.kind,receiverKind:t.receiver.track?.kind})),audio:this._rtcAudioDiagnostics(pc,microphoneStream)}); await pc.setLocalDescription(offer); this._rtcDbg('LOCAL DESCRIPTION SET',{signalingState:pc.signalingState,iceGatheringState:pc.iceGatheringState}); if(ws.readyState!==WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer'); ws.send(JSON.stringify({type:'webrtc/offer',value:offer.sdp})); this._rtcDbg('OFFER SENT');}catch(e){this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('OFFER FAILED',e); answerReject(e);}}, {once:true});
-    ws.addEventListener('error',(e)=>{this._rtcDebug.errors.push(this._rtcSafe(e));this._rtcDbg('WS ERROR',{eventType:e?.type,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});answerReject(new Error('Unable to connect to go2rtc'));},{once:true});
-    ws.addEventListener('close',(e)=>{this._rtcDbg('WS CLOSE',{code:e.code,reason:e.reason,wasClean:e.wasClean,readyState:ws.readyState,readyStateName:['CONNECTING','OPEN','CLOSING','CLOSED'][ws.readyState]||'UNKNOWN',url:this._rtcRedactUrl(ws.url),authMode:signedWs.authMode});if(this._go2rtcLive?.pc===pc && pc.connectionState!=='connected') answerReject(new Error('go2rtc WebSocket closed during negotiation'));},{once:true});
-    try { await Promise.race([answerPromise,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Timed out waiting for go2rtc WebRTC answer')),10000))]); this._rtcDbg('NEGOTIATION ANSWER RECEIVED'); } catch(e) { this._rtcDebug.errors.push(this._rtcSafe(e)); this._rtcDbg('NEGOTIATION FAILED/TIMEOUT',e); throw e; }
+    ws.addEventListener('open', async () => {
+      if (this._go2rtcLive !== live) return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('go2rtc WebSocket closed before offer');
+        ws.send(JSON.stringify({type:'webrtc/offer', value:offer.sdp}));
+      } catch (e) { answerReject(e); }
+    }, {once:true});
+    ws.addEventListener('error', () => answerReject(new Error('Unable to connect to go2rtc')), {once:true});
+    ws.addEventListener('close', () => answerReject(new Error('go2rtc WebSocket closed during negotiation')), {once:true});
+    const timeout = setTimeout(() => answerReject(new Error('Timed out waiting for go2rtc WebRTC answer')), 10000);
+    try { await answerPromise; }
+    finally { clearTimeout(timeout); }
+    if (this._go2rtcLive !== live) return;
     this._wireLiveFsNudge(video);
     this._renderStreamCtrl(); return video;
     };
@@ -4312,6 +4630,9 @@ async _mountGo2RTCVideo(microphoneStream=null) {
 _destroyGo2RTCLive(preserveVideo=false) {
     const live=this._go2rtcLive;
     this._go2rtcLive=null;
+    live?.cleanup?.();
+    live?.cancel?.();
+    this._microphoneTransceiver = null;
     this._liveAudioAvailable=false;
     if(live?.ws){try{live.ws.close();}catch(_){}}
     if(live?.pc){try{live.pc.close();}catch(_){}}
@@ -4341,6 +4662,8 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       return;
     }
     this._watchAutoAspectMedia(vid);
+    this._applyLiveFit?.();
+    this._applyLiveFit?.();
     if(vid._frigateLiveFsCleanup) return;
 
     const wrap=this.shadowRoot?.querySelector('#eng-wrap');
@@ -4420,12 +4743,22 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       }
     };
 
+    const syncAudio = () => {
+      if (this._engine !== engineEl || this._playing) return;
+      const enabled = !vid.muted && vid.volume > 0;
+      if (this._liveAudioEnabled === enabled) return;
+      this._liveAudioEnabled = enabled;
+      if (engineEl !== vid) engineEl.muted = !enabled;
+      this._renderStreamCtrl();
+    };
+    vid.addEventListener('volumechange', syncAudio);
     vid.addEventListener('webkitbeginfullscreen',onBegin);
     vid.addEventListener('webkitendfullscreen',onEnd);
     vid.addEventListener('webkitpresentationmodechanged',onPresentation);
     vid.addEventListener('pause',onPause);
 
     const cleanup=()=>{
+      vid.removeEventListener('volumechange', syncAudio);
       vid.removeEventListener('webkitbeginfullscreen',onBegin);
       vid.removeEventListener('webkitendfullscreen',onEnd);
       vid.removeEventListener('webkitpresentationmodechanged',onPresentation);
@@ -4554,27 +4887,21 @@ function shouldShowFullscreenButton({isLive=false,inGrid=false,isIOS=false}={}) 
 }
 
 const liveViewMethods = {
-async _mountGrid() {
+async _mountGrid({ live = true } = {}) {
     const grid = this.shadowRoot.querySelector('#cam-grid'); if (!grid) return;
     const n = this._config.cameras.length;
     const slots = n === 3 ? 4 : n;   // 3 cams → 4 slots, last is placeholder
     grid.className = `cam-grid cams-${n}`;
-    grid.innerHTML = '';
+    this._clearGrid();
     for (let i = 0; i < slots; i++) {
       const slot = document.createElement('div');
       const isPlaceholder = i >= n;
+      if (isPlaceholder) slot.setAttribute('data-grid-filler', '');
       slot.className = `grid-slot${isPlaceholder ? ' placeholder' : ''}`;
       if (!isPlaceholder) {
         const c = this._config.cameras[i];
         const name = cap(camDisplayName(c));
-        // stream
-        const stateObj = this._streamStateObj(c.entity);
-        if (stateObj) {
-          const s = document.createElement('ha-camera-stream');
-          s.hass = this._hass; s.stateObj = stateObj; s.controls = false; s.muted = true;
-          s.style.cssText = 'width:100%;height:100%;display:block;pointer-events:none';
-          slot.appendChild(s);
-        }
+        if (live) this._mountCameraPlayer(slot, c, true, this._config.stream_type === 'mse');
         // label
         const lbl = document.createElement('div');
         lbl.className = 'grid-label'; lbl.textContent = name;
@@ -4676,10 +5003,21 @@ _cameraIsOffline() {
   },
 
 _toggleLiveAudio() {
-    const video = this._go2rtcLive?.video || this._findVideo?.(this._engine);
-    if (!video) return;
-
+    const engine = this._engine;
+    const video = this._go2rtcLive?.video || this._findVideo?.(engine);
+    const haPlayer = engine?.localName === 'ha-camera-stream';
+    if (!video && !haPlayer) return;
     this._liveAudioEnabled = !this._liveAudioEnabled;
+    if (haPlayer) {
+      engine.muted = !this._liveAudioEnabled;
+      // Older HA WebRTC players discard audio tracks received while muted.
+      // Recreate only that player on the unmute gesture. HLS and streams
+      // that already have audio can continue without reconnecting.
+      if (this._liveAudioEnabled && (!video || video.srcObject?.getAudioTracks?.().length === 0)) {
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+        return;
+      }
+    }
     try {
       video.muted = !this._liveAudioEnabled;
       video.volume = 1;
@@ -4703,9 +5041,9 @@ _renderStreamCtrl() {
     const connected = !!this._talkConnected;
     const talkLbl = (speaking || connected) ? 'End two-way audio' : 'Start two-way audio';
     const isLive = !this._playing && this.shadowRoot.querySelector('#viewer')?.style.display !== 'flex';
-    const liveVideo = this._go2rtcLive?.video || null;
+    const liveVideo = this._go2rtcLive?.video || this._engine;
     const liveHasAudio = Boolean(
-      this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
+      (!this._go2rtcLive && this._engine) || this._liveAudioAvailable || this._go2rtcLive?.stream?.getAudioTracks?.().length
     );
     const audioLabel = this._liveAudioEnabled ? 'Mute live audio' : 'Unmute live audio';
     const audioBtn = (isLive && !inGrid && liveVideo && liveHasAudio)
@@ -4760,7 +5098,8 @@ _renderStreamCtrl() {
 
 _setViewMode(mode, options={}) {
     const mountEngine = options?.mountEngine !== false;
-    if (mode === 'grid') this._stopTalk(); // no talk button/target in grid view
+    if (mode === 'grid') this._unmountEngine();
+    else if (this._viewMode === 'grid') this._clearGrid();
     this._viewMode = mode;
     const card = this.shadowRoot.querySelector('.card');
     if (card) card.classList.toggle('grid-mode', mode === 'grid');
@@ -4794,7 +5133,9 @@ _setViewMode(mode, options={}) {
 async _switchCamera(idx) {
     if (idx === this._activeCamIdx && this._viewMode === 'single') return;
     this._downloadRange=null;
-    this._stopTalk(); // talk session is bound to the previous camera's go2rtc stream
+    // Cancel the previous provider before changing the active camera. Ending
+    // Talk here must not reconnect the old camera in the background.
+    this._unmountEngine?.();
     // Capture the Multiview exit before changing camera state. We defer the
     // presentation change until the selected camera is active so entering
     // single view cannot start a stale mount for the previously active camera.
@@ -4812,6 +5153,7 @@ async _switchCamera(idx) {
     const newEnt = this._activeCam?.entity;
     if (!this._camCache[newEnt]) this._camCache[newEnt] = mkCamState();
     if (!this._camCache[newEnt].discovered) await this._discoverOne(newEnt);
+    if (this._activeCamIdx !== idx) return;
     this._applyCardStyle();
     this._loadFrigateFilterMetadata();
     const cached = this._camCache[newEnt];
@@ -4847,6 +5189,395 @@ _toggleRotate() {
   }
 };
 
+// ── src/card/live/zoom.js ──
+/**
+ * Pinch-to-zoom and pan for the single-camera live view.
+ *
+ * The transform is applied to `#engine`, which hosts whichever live player is
+ * active (go2rtc <video> or <ha-camera-stream>), so the zoom survives player
+ * remounts such as starting Talk. Positions are stored as fractions of the
+ * player size and applied with percentage translations, so resizing the card or
+ * entering fullscreen keeps the same framing without recomputation.
+ *
+ * Gestures:
+ * - touch: two-finger pinch zooms around the fingers; one finger pans while
+ *   zoomed (at 1x it scrolls the page as before); double-tap toggles zoom.
+ * - desktop: trackpad pinch / Ctrl+wheel zooms around the cursor (Safari via
+ *   gesture events); mouse drag pans while zoomed.
+ * - the "N× ✕" pill resets to 1x. Switching cameras resets the zoom.
+ *
+ * Methods are composed onto SightlineCard.prototype.
+ */
+
+const LIVE_ZOOM_MIN = 1;
+const LIVE_ZOOM_MAX = 6;
+const LIVE_ZOOM_DOUBLE_TAP = 2.5;
+const LIVE_ZOOM_TAP_MS = 300;
+const LIVE_ZOOM_TAP_SLOP = 0.03; // fraction of the player size
+const LIVE_ZOOM_CLICK_GUARD_MS = 400;
+const LIVE_ZOOM_IGNORE = '#viewer, .stream-resize-grip, .live-fs-exit, .status-overlay, .live-zoom-reset, button';
+
+/**
+ * Keep the zoomed content covering the whole player: with transform-origin at
+ * the top-left, translation (as a fraction of the player) must lie in [1-s, 0].
+ */
+function liveZoomClamp(view) {
+  const scale = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, Number(view?.scale) || 1));
+  if (scale <= 1.01) return { scale: 1, tx: 0, ty: 0 };
+  const lo = 1 - scale;
+  const clamp = (v) => Math.max(lo, Math.min(0, Number.isFinite(v) ? v : 0));
+  return { scale, tx: clamp(view.tx), ty: clamp(view.ty) };
+}
+
+/**
+ * Zoom `view` to `nextScale`, keeping the content point that was under
+ * `anchor` (player fractions, before the change) under `target` afterwards.
+ * With target === anchor this is a plain zoom-about-a-point.
+ */
+function liveZoomAround(view, nextScale, anchor, target = anchor) {
+  const s0 = view.scale || 1;
+  const px = (anchor.x - view.tx) / s0;
+  const py = (anchor.y - view.ty) / s0;
+  const scale = Math.max(LIVE_ZOOM_MIN, Math.min(LIVE_ZOOM_MAX, nextScale));
+  return liveZoomClamp({ scale, tx: target.x - px * scale, ty: target.y - py * scale });
+}
+
+const liveZoomMethods = {
+_liveZoomEnabled() {
+    return this._config?.live_zoom !== false;
+  },
+
+_liveZoomState() {
+    if (!this._liveZoom) this._liveZoom = { scale: 1, tx: 0, ty: 0 };
+    return this._liveZoom;
+  },
+
+_applyLiveZoom(view) {
+    const next = liveZoomClamp(view);
+    this._liveZoom = next;
+    const root = this.shadowRoot;
+    const engine = root?.querySelector('#engine');
+    const zoomed = next.scale > 1;
+    const transform = zoomed
+      ? `translate(${(next.tx * 100).toFixed(4)}%, ${(next.ty * 100).toFixed(4)}%) scale(${next.scale.toFixed(4)})`
+      : '';
+    for (const el of [engine, this._liveFsMirror]) {
+      if (!el) continue;
+      el.style.transformOrigin = zoomed ? '0 0' : '';
+      el.style.transform = transform;
+    }
+    const wrap = root?.querySelector('#eng-wrap');
+    if (wrap) wrap.classList.toggle('live-zoomed', zoomed);
+    const pill = root?.querySelector('#live-zoom-reset');
+    if (pill) {
+      pill.hidden = !zoomed;
+      const label = pill.querySelector('span');
+      if (label) label.textContent = `${next.scale.toFixed(1)}×`;
+    }
+  },
+
+_resetLiveZoom() {
+    this._liveZoomGesture = null;
+    this._applyLiveZoom({ scale: 1, tx: 0, ty: 0 });
+  },
+
+/** Client coordinates → fractions of the player box. */
+_liveZoomPoint(wrap, clientX, clientY) {
+    const r = wrap.getBoundingClientRect();
+    return {
+      x: r.width ? (clientX - r.left) / r.width : 0,
+      y: r.height ? (clientY - r.top) / r.height : 0,
+    };
+  },
+
+_liveZoomTargetOk(wrap, target) {
+    if (!this._liveZoomEnabled() || !wrap) return false;
+    if (target?.closest?.(LIVE_ZOOM_IGNORE)) return false;
+    const engine = wrap.querySelector('#engine');
+    return !!engine && engine.style.display !== 'none';
+  },
+
+_setupLiveZoom() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap || wrap._liveZoomWired) return;
+    if (!this._liveZoomEnabled()) { this._resetLiveZoom(); return; }
+    wrap.classList.add('live-zoom-enabled');
+    wrap._liveZoomWired = true;
+
+    if (!wrap.querySelector('#live-zoom-reset')) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'live-zoom-reset';
+      pill.className = 'live-zoom-reset';
+      pill.hidden = true;
+      pill.title = 'Reset zoom';
+      pill.setAttribute('aria-label', 'Reset zoom');
+      pill.innerHTML = '<span>1.0×</span><b aria-hidden="true">✕</b>';
+      pill.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this._resetLiveZoom(); });
+      wrap.appendChild(pill);
+    }
+
+    // A pan/pinch must not also count as a click on the video (which can
+    // pause a live stream in some browsers) or on card controls.
+    // The window is short so a gesture that produced no click cannot swallow a
+    // later, deliberate tap (for example on the reset pill).
+    wrap.addEventListener('click', (e) => {
+      const until = this._liveZoomSuppressClick;
+      this._liveZoomSuppressClick = false;
+      if (!until || Date.now() > until || e.target?.closest?.('.live-zoom-reset')) return;
+      e.preventDefault(); e.stopPropagation();
+    }, true);
+    const suppressClick = () => { this._liveZoomSuppressClick = Date.now() + LIVE_ZOOM_CLICK_GUARD_MS; };
+
+    const pt = (t) => this._liveZoomPoint(wrap, t.clientX, t.clientY);
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const dist = (a, b) => {
+      const r = wrap.getBoundingClientRect();
+      return Math.hypot((a.x - b.x) * r.width, (a.y - b.y) * r.height);
+    };
+
+    // ── touch ──────────────────────────────────────────────────────────────
+    let lastTap = null;
+    const beginTouch = (e) => {
+      const touches = [...e.touches];
+      const view = { ...this._liveZoomState() };
+      if (touches.length >= 2) {
+        const a = pt(touches[0]), b = pt(touches[1]);
+        this._liveZoomGesture = { kind: 'pinch', view, d0: dist(a, b) || 1, m0: mid(a, b), moved: true };
+        suppressClick();
+      } else if (touches.length === 1) {
+        const p = pt(touches[0]);
+        this._liveZoomGesture = { kind: 'pan', view, p0: p, moved: false, t0: Date.now() };
+      }
+    };
+
+    wrap.addEventListener('touchstart', (e) => {
+      if (!this._liveZoomTargetOk(wrap, e.target)) { this._liveZoomGesture = null; return; }
+      beginTouch(e);
+      if (e.touches.length >= 2) e.preventDefault();
+    }, { passive: false });
+
+    wrap.addEventListener('touchmove', (e) => {
+      const g = this._liveZoomGesture;
+      if (!g) return;
+      const touches = [...e.touches];
+      if (g.kind === 'pinch' && touches.length >= 2) {
+        e.preventDefault();
+        const a = pt(touches[0]), b = pt(touches[1]);
+        const scale = g.view.scale * (dist(a, b) / g.d0);
+        this._applyLiveZoom(liveZoomAround(g.view, scale, g.m0, mid(a, b)));
+      } else if (g.kind === 'pan' && touches.length === 1) {
+        const p = pt(touches[0]);
+        const dx = p.x - g.p0.x, dy = p.y - g.p0.y;
+        if (Math.hypot(dx, dy) > LIVE_ZOOM_TAP_SLOP) g.moved = true;
+        // At 1x a one-finger drag keeps scrolling the dashboard.
+        if (g.view.scale <= 1) return;
+        e.preventDefault();
+        if (g.moved) suppressClick();
+        this._applyLiveZoom({ scale: g.view.scale, tx: g.view.tx + dx, ty: g.view.ty + dy });
+      }
+    }, { passive: false });
+
+    const endTouch = (e) => {
+      const g = this._liveZoomGesture;
+      if (!g) return;
+      if (g.kind === 'pinch' || (g.moved && g.view.scale > 1)) {
+        suppressClick();
+        lastTap = null;
+      }
+      if (e.touches.length > 0 && e.type !== 'touchcancel') {
+        beginTouch(e);
+        this._liveZoomGesture.moved = true;
+        return;
+      }
+      this._liveZoomGesture = null;
+      if (e.type !== 'touchend' || g.kind !== 'pan' || g.moved || Date.now() - g.t0 > LIVE_ZOOM_TAP_MS) {
+        lastTap = null;
+        return;
+      }
+      const now = Date.now();
+      if (lastTap && now - lastTap.at < LIVE_ZOOM_TAP_MS
+          && Math.hypot(g.p0.x - lastTap.p.x, g.p0.y - lastTap.p.y) < LIVE_ZOOM_TAP_SLOP * 3) {
+        lastTap = null;
+        e.preventDefault();
+        suppressClick();
+        const view = this._liveZoomState();
+        this._applyLiveZoom(view.scale > 1
+          ? { scale: 1, tx: 0, ty: 0 }
+          : liveZoomAround(view, LIVE_ZOOM_DOUBLE_TAP, g.p0));
+      } else {
+        lastTap = { at: now, p: g.p0 };
+      }
+    };
+    wrap.addEventListener('touchend', endTouch, { passive: false });
+    wrap.addEventListener('touchcancel', endTouch, { passive: false });
+
+    // ── desktop: trackpad pinch / Ctrl+wheel ───────────────────────────────
+    wrap.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey || !this._liveZoomTargetOk(wrap, e.target)) return;
+      e.preventDefault();
+      const view = this._liveZoomState();
+      const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+      const factor = Math.exp(-e.deltaY * unit * 0.01);
+      const p = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+      this._applyLiveZoom(liveZoomAround(view, view.scale * factor, p));
+    }, { passive: false });
+
+    // Safari (macOS) reports trackpad pinches as non-standard gesture events.
+    // iOS also fires them alongside touches; the touch path owns those.
+    let gestureView = null, gestureAnchor = null;
+    wrap.addEventListener('gesturestart', (e) => {
+      if (this._liveZoomGesture || !this._liveZoomTargetOk(wrap, e.target)) { gestureView = null; return; }
+      e.preventDefault();
+      gestureView = { ...this._liveZoomState() };
+      gestureAnchor = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+    });
+    wrap.addEventListener('gesturechange', (e) => {
+      if (!gestureView || this._liveZoomGesture) return;
+      e.preventDefault();
+      this._applyLiveZoom(liveZoomAround(gestureView, gestureView.scale * (Number(e.scale) || 1), gestureAnchor));
+    });
+    wrap.addEventListener('gestureend', () => { gestureView = null; });
+
+    // ── desktop: drag to pan while zoomed ──────────────────────────────────
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || this._liveZoomState().scale <= 1 || !this._liveZoomTargetOk(wrap, e.target)) return;
+      e.preventDefault();
+      const view = { ...this._liveZoomState() };
+      const p0 = this._liveZoomPoint(wrap, e.clientX, e.clientY);
+      let moved = false;
+      wrap.classList.add('live-zoom-dragging');
+      const move = (ev) => {
+        const p = this._liveZoomPoint(wrap, ev.clientX, ev.clientY);
+        const dx = p.x - p0.x, dy = p.y - p0.y;
+        if (!moved && Math.hypot(dx, dy) > 0.005) moved = true;
+        if (moved) this._applyLiveZoom({ scale: view.scale, tx: view.tx + dx, ty: view.ty + dy });
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+        window.removeEventListener('blur', up);
+        this._liveZoomDragCleanup = null;
+        wrap.classList.remove('live-zoom-dragging');
+        if (moved) suppressClick();
+      };
+      this._liveZoomDragCleanup = up;
+      window.addEventListener('blur', up);
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+
+    // Re-apply the current zoom to the freshly rendered shell.
+    this._applyLiveZoom(this._liveZoomState());
+  },
+};
+
+// ── src/card/live/fit.js ──
+/**
+ * Fill-width sizing for the single-camera live video.
+ *
+ * The live box is always the full card/column width; its height comes from the
+ * aspect ratio or an explicit stream_height / drag height. When that height is
+ * shorter than the picture at full width (fixed stream_height, drag-resize, an
+ * aspect_ratio that does not match the camera), `object-fit: contain` shrinks
+ * the picture and leaves black bars on the sides. With `live_fill_width`
+ * (default on) the box instead gets a minimum height equal to the picture's
+ * height at full width, so the card grows taller and the whole picture spans
+ * the width. The video is never cropped. A box that is already taller (an
+ * explicit larger stream_height) is left alone.
+ *
+ * Fullscreen and the dashboard editor preview have a fixed box that cannot
+ * grow, so they keep the plain contain fit.
+ *
+ * Methods are composed onto SightlineCard.prototype.
+ */
+
+/**
+ * Minimum box height (px) for the picture to span the full width, or 0 when
+ * the size is unknown. Rounded up so rounding never reintroduces side bars.
+ */
+function liveFitMinHeight(boxW, videoW, videoH) {
+  if (!(boxW > 0 && videoW > 0 && videoH > 0)) return 0;
+  return Math.ceil(boxW * videoH / videoW);
+}
+
+const liveFitMethods = {
+_liveFillWidthEnabled() {
+    return this._config?.live_fill_width !== false;
+  },
+
+_liveFitVideo() {
+    return this._go2rtcLive?.video || this._findVideo?.(this._engine) || null;
+  },
+
+/** The box cannot grow in fullscreen or in the editor's capped preview. */
+_liveFitBoxFixed(wrap) {
+    const root = this.shadowRoot;
+    if (root?.fullscreenElement === wrap) return true;
+    if (typeof document !== 'undefined' && document.fullscreenElement === wrap) return true;
+    if (wrap.classList?.contains('live-pseudo-fullscreen')) return true;
+    const card = root?.querySelector('.card');
+    return !!(card?.classList?.contains('editor-preview') || this._isEditorPreview?.());
+  },
+
+/**
+ * The min-height the live box should currently have ('0' when none). Also used
+ * by _applyCardStyle so its geometry pass does not undo the fill.
+ */
+_liveFitMinHeightCss() {
+    return this._liveFitMinPx > 0 ? `${this._liveFitMinPx}px` : '0';
+  },
+
+/** Recompute the fill for the current live video and box width. */
+_applyLiveFit() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap) return;
+    const video = this._liveFitVideo();
+    if (video) {
+      this._bindLiveFit(video);
+      // Never crop: undo any older cover fit and keep the whole picture visible.
+      if (video.style.objectFit !== 'contain') video.style.objectFit = 'contain';
+    }
+    const minPx = (video && this._liveFillWidthEnabled() && !this._liveFitBoxFixed(wrap))
+      ? liveFitMinHeight(wrap.clientWidth, Number(video.videoWidth), Number(video.videoHeight))
+      : 0;
+    if (minPx === this._liveFitMinPx) return;
+    this._liveFitMinPx = minPx;
+    wrap.style.setProperty('min-height', this._liveFitMinHeightCss(), 'important');
+  },
+
+/** Re-fit whenever the stream's own resolution becomes known or changes. */
+_bindLiveFit(video) {
+    if (!video || video._sightlineLiveFitBound) return;
+    video._sightlineLiveFitBound = true;
+    const update = () => { if (this._liveFitVideo() === video) this._applyLiveFit(); };
+    for (const ev of ['loadedmetadata', 'loadeddata', 'resize']) {
+      try { video.addEventListener(ev, update, { passive: true }); } catch (_) {}
+    }
+  },
+
+/**
+ * Re-fit when the live box changes size (card width, drag-resize, entering or
+ * leaving fullscreen). The min-height depends only on the width, which does
+ * not depend on the height, so this cannot feed back into itself.
+ */
+_setupLiveFit() {
+    const wrap = this.shadowRoot?.querySelector('#eng-wrap');
+    if (!wrap || wrap._liveFitWired) return;
+    wrap._liveFitWired = true;
+    this._liveFitMinPx = -1; // force the first pass to write the new element
+    const update = () => this._applyLiveFit();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    ro?.observe(wrap);
+    document.addEventListener('fullscreenchange', update);
+    this._liveFitCleanup = () => {
+      ro?.disconnect();
+      document.removeEventListener('fullscreenchange', update);
+    };
+    this._applyLiveFit();
+  },
+};
+
 // ── src/card/live.js ──
 /**
  * Public method-group barrel for liveMethods.
@@ -4860,6 +5591,8 @@ const liveMethods = mergeMethodGroups(
   liveWebRtcMethods,
   liveFullscreenMethods,
   liveViewMethods,
+  liveZoomMethods,
+  liveFitMethods,
 );
 
 // ── src/card/talk/controls.js ──
@@ -4870,9 +5603,9 @@ const liveMethods = mergeMethodGroups(
  * stable so existing card behavior and tests remain unchanged.
  */
 const talkControlMethods = {
-_talkStreamName() {
-    const cam = this._activeCam; if (!cam) return null;
-    return cam.go2rtc_stream || this._cc().cam || (cam.entity ? String(cam.entity).split('.').pop() : null) || null;
+_talkStreamName(cam = this._activeCam) {
+    if (!cam) return null;
+    return cam.go2rtc_stream || this._camCache[cam.entity]?.cam || cam.entity?.replace(/^camera\./, '') || null;
   },
 
 async _toggleTalk() {
@@ -4889,7 +5622,13 @@ async _toggleTalk() {
     if (this._talkSpeaking) { await this._stopTalk(); return; }
     this._talkSpeaking=true; this._talkState='connecting'; this._micDesiredMute=false;
     this._wireTalkButton();
+    const generation = this._liveGeneration;
     this._startTalk().catch(err=>{
+      if (generation !== this._liveGeneration) return;
+      if (this._talkMic) {
+        this._stopTalk(false);
+        this._mountCameraPlayer(this.shadowRoot.querySelector('#engine'), this._activeCam);
+      }
       console.warn('[Frigate] talk start failed',err);
       this._talkSpeaking=false; this._talkConnected=false; this._talkState='error';
       this._wireTalkButton(); this._renderStreamCtrl();
@@ -5144,7 +5883,7 @@ _disconnectMic() {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     if(this._talkMic){try{this._talkMic.getTracks().forEach(t=>t.stop());}catch(_){} this._talkMic=null;}
     if(this._go2rtcLive && !this._playing && this._viewMode !== 'grid') {
-      this._mountGo2RTCVideo(null).catch(e=>console.warn('[Frigate] go2rtc microphone disconnect reconnect failed',e));
+      this._stopTalk();
     }
   }
 };
@@ -5165,6 +5904,10 @@ async _startTalk() {
     let mic;
     try {
       mic = await micPromise;
+      if (this._talkMicReadyPromise !== micPromise || !this._talkSpeaking) {
+        mic.getTracks().forEach(track => track.stop());
+        return;
+      }
       this._microphonePresent = !!mic?.getAudioTracks?.().length;
       this._micForbidden = false;
     } catch (err) {
@@ -5199,6 +5942,7 @@ async _startTalk() {
     // present before createOffer(). We do the same instead of renegotiating an
     // already-established peer connection.
     await this._mountGo2RTCVideo(mic);
+    if (this._talkMic !== mic || !this._go2rtcLive?.pc) return;
     this._talkPC=this._go2rtcLive?.pc||null; this._talkWS=this._go2rtcLive?.ws||null; this._talkUsingLivePC=true;
     this._talkConnected=true; this._talkState='connected';
     this._renderStreamCtrl(); this._startTalkWaveform();
@@ -5228,7 +5972,7 @@ async _waitForPeerUsable(pc, timeout=7000) {
     });
   },
 
-async _stopTalk() {
+async _stopTalk(restoreLive = true) {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     this._stopTalkWaveform();
     this._talkSpeaking=false; this._talkConnected=false; this._talkState='idle';
@@ -5242,12 +5986,13 @@ async _stopTalk() {
     this._talkPC=null; this._talkWS=null; this._talkUsingLivePC=false; this._talkSender=null;
     this._renderStreamCtrl();
 
-    // Re-establish ordinary receive-only live video after ending talkback.
-    // This is a separate negotiation and therefore cannot inherit the
-    // sendonly microphone transceiver from the previous session.
-    if(this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio && this._talkStreamName()) {
-      try { await this._mountGo2RTCVideo(null); }
-      catch(e) { console.warn('[Frigate] live restore after talkback failed',e); }
+    // Only an explicit end of Talk restores a stream. Camera switches,
+    // recording playback and card teardown own their next mount.
+    if (restoreLive && this._viewMode !== 'grid' && !this._playing && this._config.two_way_audio) {
+      ++this._liveGeneration;
+      this._pendingLiveMount = null;
+      this._go2rtcMountPromise = null;
+      await this._mountEngine();
     }
   }
 };
@@ -5795,7 +6540,7 @@ _renderShell() {
       if (card) {
         const msg = document.createElement('div');
         msg.className = 'config-error';
-        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + this._configError + '</span>';
+        msg.innerHTML = '<strong>Sightline for Frigate</strong><span>' + escapeHtml(this._configError) + '</span>';
         card.prepend(msg);
       }
     }
@@ -5849,6 +6594,8 @@ _renderShell() {
       this.shadowRoot.addEventListener('load', e=>this._handleMediaImageLoad(e), true);
     }
     this._setupStreamResize();
+    this._setupLiveZoom();
+    this._setupLiveFit();
     this._wireScrub(); this._wireScroll(); this._applyBrowse();
     if (multiCam) this._renderCamSwitcher();
     this._applyCardStyle();
@@ -5953,7 +6700,9 @@ _applyCardStyle() {
     const wrap = this.shadowRoot.querySelector('#eng-wrap');
     const editorPreview = card.classList.contains('editor-preview') || this._isEditorPreview();
     if (wrap) {
-      wrap.style.setProperty('min-height','0','important');
+      // live/fit.js may raise the minimum so the picture spans the full width
+      // without cropping; keep that value instead of resetting it to 0.
+      wrap.style.setProperty('min-height', this._liveFitMinHeightCss?.() || '0', 'important');
       if (explicitHeight) {
         // The visual editor must remain usable, so show the requested height but
         // cap only the editor representation. Production/dashboard playback uses
@@ -6223,7 +6972,7 @@ _renderCamSwitcher() {
     el.style.display = '';
 
     const tabs = this._config.cameras.map((c,i) => {
-      const name = cap(camDisplayName(c));
+      const name = escapeHtml(cap(camDisplayName(c)));
       const active = this._viewMode === 'single' && i === this._activeCamIdx;
       const ok = this._hass?.states[c.entity]?.state !== 'unavailable';
       return `<button class="cam-tab ${active?'active':''}" data-camidx="${i}"><span class="cam-dot" style="color:${ok?'var(--c-on)':'var(--c-danger)'}">●</span> ${name}</button>`;
@@ -6547,10 +7296,10 @@ _renderGallery(force=false) {
       content=events.length ? events.map(ev=>this._eventCardHTML(ev,false)).join('') : this._emptyState(ICONS.clips,'No clips match','Try changing the filters');
     } else if(tab==='recordings') {
       const recs=this._filterMediaRecordings(this._recordingBrowse.length ? this._recordingBrowse : this._mergeRecs(this._recordings)).sort((a,b)=>b.start_time-a.start_time); title='Recordings'; count=recs.length;
-      content=recs.length ? recs.map(r=>{ const rs=Math.floor(r.start_time), re=Math.floor(r.end_time||Date.now()/1000); const d=Math.max(1,re-rs), mm=Math.floor(d/60), ss=d%60; return `<div class="rec" data-rs="${rs}" data-re="${re}"><div class="ric">${ICONS.recordings}</div><div class="rinf"><div class="rt">${this._time(r.start_time)} – ${this._time(r.end_time||Date.now()/1000)}</div><div class="rsub">${mm?mm+'m ':''}${ss}s${r.events?' · '+r.events+' ev':''}</div></div><div class="rp">▶</div></div>`; }).join('') : this._emptyState(ICONS.recordings,'No recordings match','Try changing the filters');
+      content=recs.length ? recs.map(r=>{ const rs=Math.floor(r.start_time), re=Math.floor(r.end_time||Date.now()/1000); const d=Math.max(1,re-rs), mm=Math.floor(d/60), ss=d%60; return `<div class="rec" data-rs="${rs}" data-re="${re}"><div class="ric">${ICONS.recordings}</div><div class="rinf"><div class="rt">${this._time(r.start_time)} – ${this._time(r.end_time||Date.now()/1000)}</div><div class="rsub">${mm?mm+'m ':''}${ss}s${r.events?' · '+escapeHtml(r.events)+' ev':''}</div></div><div class="rp">▶</div></div>`; }).join('') : this._emptyState(ICONS.recordings,'No recordings match','Try changing the filters');
     } else if(tab==='reviews') {
       const revs=this._filterMediaReviews(this._reviews).sort((a,b)=>b.start_time-a.start_time); title='Reviews'; count=revs.length;
-      content=revs.length ? revs.map(r=>{ const sev=r.severity==='alert'?'alert':'detection'; const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', '); const title=r.data?.metadata?.title||objs||cap(r.severity); const firstDet=(r.data?.detections&&r.data.detections[0])||''; const reviewed=r.has_been_reviewed; const reviewThumbUrl=firstDet?this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg'):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:''; return `<div class="rev ${sev}" data-review-id="${r.id}" ${firstDet?`data-review-open="${firstDet}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`; }).join('') : this._emptyState(ICONS.reviews,'No reviews match','Try changing the filters');
+      content=revs.length ? revs.map(r=>{ const sev=r.severity==='alert'?'alert':'detection'; const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', '); const title=escapeHtml(r.data?.metadata?.title||objs||cap(r.severity)); const firstDet=(r.data?.detections&&r.data.detections[0])||''; const reviewed=r.has_been_reviewed; const reviewThumbUrl=firstDet?escapeHtml(this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg')):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:''; return `<div class="rev ${sev}" data-review-id="${escapeHtml(r.id)}" ${firstDet?`data-review-open="${escapeHtml(firstDet)}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark title="Mark as reviewed" aria-label="Mark as reviewed">${ICONS.reviews}</button>`}</div>`; }).join('') : this._emptyState(ICONS.reviews,'No reviews match','Try changing the filters');
     } else return;
 
     // IMPORTANT: never replace the filter panel merely because clips/recordings
@@ -6787,7 +7536,7 @@ _renderMediaFilter(force=false) {
     }
     this._mediaPickerPendingFilterRender=false;
     const wasOpen=p.classList.contains('open');
-    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${key}" data-mv="${val}">${label}</button>`;
+    const f=this._mediaFilter, v=this._normalizeMediaFilterState(), chip=(key,val,label,checked)=>`<button class="media-filter-chip${checked?' on':''}" data-mf="${escapeHtml(key)}" data-mv="${escapeHtml(val)}">${escapeHtml(label)}</button>`;
     const today=new Date();
     const todayStr=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
     const dateValue=f.date==='all'?'':f.date;
@@ -6848,16 +7597,17 @@ async _openInGridSlot(id) {
     const slots = grid?.querySelectorAll('.grid-slot:not(.placeholder)');
     const slot = slots?.[camIdx < 0 ? 0 : camIdx];
     if (!slot) { this._open(id); return; } // fallback to single view
+    this._closeMse(slot);
 
     const isSnap = this._tab === 'snapshot' || (!ev.has_clip && ev.has_snapshot);
-    const camName = cap((ev.camera||'').replace(/_/g,' '));
+    const camName = escapeHtml(cap((ev.camera||'').replace(/_/g,' ')));
     const token = ++this._playSeq;
     slot.innerHTML = `<div class="ph skel-stream"></div><div class="grid-label">${camName}</div>`;
     if (isSnap) {
       const url = await this._resolveFrigateMedia(ev, 'snapshot');
       if (this._playSeq !== token) return;
       slot.innerHTML = `
-        <img src="${url}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
+        <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
         <div class="grid-label">${camName}</div>
         <button class="grid-close-btn" data-restore-slot="${camIdx}" title="Back to live">✕</button>
         ${this._isIOSRecordingPlatform()?'':`<button class="grid-fs-btn" data-slot-fs title="Fullscreen">${ICONS.expand}</button>`}`;
@@ -6869,7 +7619,7 @@ async _openInGridSlot(id) {
       player.style.cssText = 'width:100%;height:100%;display:block;background:#000';
       slot.appendChild(player);
       const label = document.createElement('div');
-      label.className = 'grid-label'; label.textContent = camName;
+      label.className = 'grid-label'; label.textContent = cap((ev.camera||'').replace(/_/g,' '));
       slot.appendChild(label);
       const close = document.createElement('button');
       close.className = 'grid-close-btn'; close.dataset.restoreSlot = String(camIdx);
@@ -6988,7 +7738,7 @@ _showLive() {
     // causes visible reconnects and is especially fragile on iOS.
     // When a tab with Live hidden is about to load its paused home item, do not
     // start (and immediately tear down) a live stream in between.
-    if(this._suppressLiveMount) return;
+    if(this._suppressLiveMount || this._viewMode==='grid') return;
     if(!this._engine){ this._mountEngine(); }
     else if(wasPlaying){ this._engine.style.display='block'; }
   },
@@ -7116,7 +7866,7 @@ async _showSnapshot(ev) {
     const token = ++this._playSeq;
     const url = await this._resolveFrigateMedia(ev, 'snapshot');
     if (this._playSeq !== token) return;
-    v.innerHTML=`<img class="snap" src="${url}">`;
+    v.innerHTML=`<img class="snap" src="${escapeHtml(url)}">`;
   }
 };
 
@@ -8433,9 +9183,9 @@ _renderFilter() {
     const p=this.shadowRoot.querySelector('#filter-panel'); if(!p) return;
     this._normalizeLiveFilterState();
     const lbls=['all',...this._labels()]; const faces=['all',...this._faces()]; const zones=['all',...this._zones()];
-    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${val}">${val==='all'?'All':this._filterDisplayName(kind,val)}</button>`;
+    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${escapeHtml(val)}">${val==='all'?'All':escapeHtml(this._filterDisplayName(kind,val))}</button>`;
     p.innerHTML=`<div class="frow"><span class="frow-l">Label</span>${lbls.map(l=>chip(l,this._filterLabel,'flabel','label')).join('')}</div>
-      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${v}">${v==='all'?'All':this._faceDisplayName(v)}</button>`).join('')}</div>`:''}
+      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${escapeHtml(v)}">${v==='all'?'All':escapeHtml(this._faceDisplayName(v))}</button>`).join('')}</div>`:''}
       <div class="frow"><span class="frow-l">Zone</span>${zones.map(z=>chip(z,this._filterZone,'fzone','zone')).join('')}</div>
       <div class="frow"><span class="frow-l">Show</span>
         <button class="chip ${!this._favOnly?'on':''}" data-favonly="0">All</button>
@@ -9024,7 +9774,9 @@ _wireScrub() {
       this._timelineInteracting=true;
       if (this._playing || this._activePlaybackCleanup) this._invalidatePlaybackForTimelineMove();
       clearTimeout(this._wt);
-      const shift=Math.round(delta/Math.max(1,rect.height)*span);
+      // Trackpads emit subpixel deltas. Keep fractional timestamps throughout
+      // the gesture so slow movement accumulates instead of rounding to zero.
+      const shift=delta/Math.max(1,rect.height)*span;
       let ns=this._winStart+shift, ne=this._winEnd+shift;
       let nf=(this._timelineFocusTs ?? ((this._winStart+this._winEnd)/2))+shift;
       const now=Math.floor(Date.now()/1000);
@@ -9038,7 +9790,7 @@ _wireScrub() {
       const crossedLive = previousFocus < now - 1 && nf >= now - 1;
       if(ns<0){const a=-ns;ns+=a;ne+=a;nf+=a;}
       this._winStart=ns;this._winEnd=ne;this._exhausted=false;
-      this._timelineFocusTs=Math.max(ns,Math.min(ne,Math.round(nf)));
+      this._timelineFocusTs=Math.max(ns,Math.min(ne,nf));
       if (crossedLive) {
         // Defer the live transition to the settled wheel callback so a burst
         // of wheel events cannot mount multiple live players.
@@ -9702,6 +10454,22 @@ const timelineInteractionMethods = mergeMethodGroups(
  * stable so existing card behavior and tests remain unchanged.
  */
 const timelineModelMethods = {
+_timelineTrackHeight(track) {
+    // Use the same rendered coordinate space for animation and reconciliation.
+    // A minimum height here makes previews jump in compact desktop timelines.
+    return Math.max(1, Number(track?.clientHeight) || Number(track?.getBoundingClientRect?.().height) || 420);
+  },
+
+_timelineConfiguredPreviewHeight() {
+    return Math.max(48,Math.min(140,Math.round(Number(this._config?.timeline?.thumbnail_size ?? 84))));
+  },
+
+_timelinePreviewOverscanPx() {
+    // Keep the card while its box can still overlap the clipped track, plus a
+    // small buffer so it is already mounted before scrolling into view.
+    return this._timelineConfiguredPreviewHeight()/2 + 16;
+  },
+
 _timelineLabelInfo(ev) {
     const raw = this._normalizeObjectLabel(ev?.label ?? ev?.data?.label ?? '').toLowerCase();
     const aliases = {
@@ -9791,7 +10559,7 @@ _timelineClusterAnchor(cluster, start, end) {
   },
 
 _timelineVisualGroups(items, span, trackPx) {
-    const px=Math.max(320,Number(trackPx)||420);
+    const px=Math.max(1,Number(trackPx)||420);
     const secondsPerPx=Math.max(.001,Number(span)||1)/px;
     const desiredSeparationPx=Math.max(24,Math.min(36,px*.065));
     const configuredMax=Math.max(0,Number(this._config?.timeline?.visual_cluster_max_seconds ?? 60));
@@ -9994,6 +10762,7 @@ _timelineRecordingGaps(start, end) {
 _timelineNodeKey(el) {
     if (el.classList.contains('t-ev')) return `ev:${el.dataset.tick||''}`;
     if (el.classList.contains('t-preview')) return `preview:${el.dataset.eventId||''}`;
+    if (el.classList.contains('t-duration')) return `duration:${el.dataset.eventId||''}`;
     if (el.classList.contains('t-rec')) return `rec:${el.dataset.start||''}:${el.dataset.end||''}`;
     if (el.classList.contains('tl-no-recording')) return `norec:${el.dataset.gap||el.dataset.start||''}`;
     if (el.classList.contains('tl-scale-mark')) return `scale:${el.dataset.ts||''}`;
@@ -10116,16 +10885,25 @@ _updateTimelineLive() {
     // the viewport. That clamp was the cause of the post-zoom "stuck event"
     // artifact: an old marker/card remained pinned to the screen edge until
     // the timeline eventually crossed its original timestamp again.
+    const trackPx=this._timelineTrackHeight(track);
+    track.querySelectorAll('.t-duration').forEach(el=>{
+      const a=Math.max(s,Number(el.dataset.start));
+      const b=Math.min(e,Number(el.dataset.end));
+      if(!byId.has(String(el.dataset.eventId)) || !Number.isFinite(a) || !Number.isFinite(b) || b<=a) {
+        el.style.visibility='hidden'; return;
+      }
+      el.style.visibility='';
+      el.style.top=`${yPct(b)}%`;
+      el.style.height=`${((b-a)/span)*trackPx}px`;
+    });
     track.querySelectorAll('.t-ev').forEach(el=>{
       const ev=byId.get(String(el.dataset.tick));
       const a=Number(el.dataset.start);
       const b=Number(el.dataset.end);
       const anchor=Number.isFinite(Number(el.dataset.ts)) ? Number(el.dataset.ts) : Number(ev?.start_time);
       const overlaps=Number.isFinite(a)&&Number.isFinite(b) ? (b>=s && a<=e) : !!ev;
-      // Never pin a stale event to the top/bottom edge. Its duration may still
-      // overlap the window, but the class glyph belongs at its real timestamp.
-      // Once that anchor leaves the viewport, hide it until a full reconcile
-      // promotes a new in-window detection from the same cluster.
+      // The marker belongs at its real timestamp. Its separate duration bar
+      // may still overlap the window after this marker has left it.
       if(!ev || !overlaps || !Number.isFinite(anchor) || anchor<s || anchor>e) {
         el.style.visibility='hidden'; el.style.pointerEvents='none'; return;
       }
@@ -10136,13 +10914,13 @@ _updateTimelineLive() {
       const ev=byId.get(String(el.dataset.eventId));
       if(!ev) { el.style.visibility='hidden'; el.style.pointerEvents='none'; return; }
       const anchor=Number.isFinite(Number(el.dataset.ts)) ? Number(el.dataset.ts) : Number(ev.start_time);
-      if(!Number.isFinite(anchor) || anchor<s || anchor>e) {
+      const y=(.5+(focus-anchor)/span)*trackPx;
+      const overscan=this._timelinePreviewOverscanPx();
+      if(!Number.isFinite(anchor) || y < -overscan || y > trackPx+overscan) {
         el.style.visibility='hidden'; el.style.pointerEvents='none'; return;
       }
       el.style.visibility=''; el.style.pointerEvents='';
-      const trackPx=Math.max(track.clientHeight||420,360);
-      const cardH=el.offsetHeight||92;
-      const y=(yPct(anchor)/100)*trackPx;
+      const cardH=el.offsetHeight||this._timelineConfiguredPreviewHeight();
       el.style.top=`${y-cardH/2}px`;
     });
     track.querySelectorAll('.t-rec').forEach(el=>{
@@ -10220,9 +10998,9 @@ _renderLegend() {
     if(this._config?.timeline?.show_legend===false){el.innerHTML='';el.style.display='none';return;}
     el.style.display='';
     const labels=[...new Set(this._timelineEvents().map(ev=>(ev._tl||this._timelineLabelInfo(ev)).key))].sort();
-    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${this._filterDisplayName('label',l)}</span>`).join('');
+    let html=labels.map(l=>`<span class="lg tl-detection-legend"><i>${timelineGlyph(l)}</i>${escapeHtml(this._filterDisplayName('label',l))}</span>`).join('');
     if (this._eventsMode==='all') {
-      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${cap(camDisplayName(c))} rec</span>`; });
+      this._config.cameras.forEach((c,i)=>{ html+=`<span class="lg"><i style="background:${CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`; });
     } else {
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;
     }
@@ -10285,12 +11063,9 @@ _renderTimeline(forceFull=false) {
     const s=this._winStart,e=this._winEnd,span=Math.max(1,e-s);
     if(!Number.isFinite(Number(this._timelineFocusTs))) this._timelineFocusTs=e;
     const focus=Number.isFinite(Number(this._timelineFocusTs)) ? Number(this._timelineFocusTs) : e;
-    // Cluster the complete loaded event set first, then crop clusters to the
-    // viewport. Clustering only visible events changes a cluster's identity at
-    // the viewport edge after zoom/pan and can leave an old thumbnail/marker
-    // visually pinned until the window crosses that event again.
-    const clusters=this._timelineClusters(this._timelineEvents())
-      .filter(cluster=>Number(cluster.end)>=s && Number(cluster.start)<=e);
+    // Keep grouping independent of the viewport. Duration bars, markers and
+    // preview boxes each have different visible bounds and are culled below.
+    const clusters=this._timelineClusters(this._timelineEvents());
     // Scrypted-style centered playhead: the selected wall-clock time sits at
     // the visual center while the timeline itself scrolls underneath it.
     const yPct = ts => Math.max(0,Math.min(100,50 + ((focus-Number(ts))/span)*100));
@@ -10340,10 +11115,9 @@ _renderTimeline(forceFull=false) {
     // Render Scrypted-style detection rows: a blue rail marker plus a separate
     // horizontal lane of monochrome class glyphs. Nearby activity bursts share
     // the same row, and repeated classes collapse to one glyph.
-    // A cluster may overlap the viewport after its first event has already
-    // scrolled away. In that case anchor to the first *actual* detection still
-    // inside the window instead of clamping the old cluster start to an edge.
-    const trackPx=Math.max(track.clientHeight||420,360);
+    // Choose stable, real timestamps from the complete clusters. Never move
+    // an anchor onto the viewport edge just to keep another artifact visible.
+    const trackPx=this._timelineTrackHeight(track);
     const metrics=this._timelineResponsiveMetrics(track);
     track.style.setProperty('--tl-glyph-size',`${metrics.glyphPx}px`);
     track.style.setProperty('--tl-glyph-gap',`${metrics.glyphGapPx}px`);
@@ -10351,7 +11125,7 @@ _renderTimeline(forceFull=false) {
     track.style.setProperty('--tl-event-lane',`${metrics.eventLanePx}px`);
     track.style.setProperty('--tl-dot-size',`${metrics.dotPx}px`);
     const timelineItems=clusters.map(cluster=>{
-      const ev=this._timelineClusterAnchor(cluster,s,e);
+      const ev=this._timelineClusterAnchor(cluster,-Infinity,Infinity);
       return ev ? {cluster,ev,ts:Number(ev.start_time)} : null;
     }).filter(Boolean);
     const visualGroups=this._timelineVisualGroups(timelineItems,span,trackPx);
@@ -10359,6 +11133,16 @@ _renderTimeline(forceFull=false) {
     visualGroups.forEach(group=>{
       const {anchorItem,ts:markerTs}=group;
       const {cluster,ev}=anchorItem;
+      // Duration belongs to the entire event interval, independently of the
+      // start marker. Newer time is above older time on this vertical track.
+      const durationStart=Math.min(...group.items.map(item=>Number(item.cluster.start)));
+      const durationEnd=Number(group.endTs);
+      const a=Math.max(s,durationStart), b=Math.min(e,durationEnd);
+      if(b>a) {
+        const top=yPct(b), height=((b-a)/span)*trackPx;
+        html+=`<div class="t-duration" data-event-id="${escapeHtml(ev.id)}" data-start="${durationStart}" data-end="${durationEnd}" style="top:${top}%;height:${height}px" aria-hidden="true"></div>`;
+      }
+      if(markerTs<s || markerTs>e) return;
       const pct=yPct(markerTs);
       const selected=group.events.some(x=>String(x.id)===String(this._timelineSelected));
       const info=ev._tl||this._timelineLabelInfo(ev);
@@ -10370,33 +11154,28 @@ _renderTimeline(forceFull=false) {
       const shownLabels=allLabels.slice(0,metrics.maxGlyphs);
       const glyphs=this._config.timeline.show_glyphs ? shownLabels
         .map(label=>`<span class="t-glyph">${timelineGlyph(label.key)}</span>`).join('') : '';
-      const durationEnd=Math.min(e,Math.max(markerTs,Number(group.endTs)||Number(cluster.end)));
-      const durationPx=Math.max(3,((durationEnd-markerTs)/span)*trackPx);
       const clusterClass=group.totalDetections>1?' clustered':'';
       const labelText=group.labels.map(x=>x.display).join(', ')||info.display;
       const aria=group.totalDetections>1
         ? `${labelText} detection cluster at ${this._timelineTime(markerTs)} (${group.totalDetections} detections)`
         : `${info.display} at ${this._timelineTime(markerTs)}`;
-      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${ev.id}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${aria}"><span class="t-duration" style="height:${durationPx}px"></span><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
+      html+=`<button class="t-ev ${selected?'selected':''}${clusterClass}" data-tick="${escapeHtml(ev.id)}" data-ts="${markerTs}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${pct}%" aria-label="${escapeHtml(aria)}"><span class="t-dot"><span class="t-glyph-stack">${glyphs}</span></span><span class="t-connector"></span></button>`;
     });
 
     // Promote a sparse set of representative detection moments into thumbnail
-    // cards. Use the same true in-window anchor as the glyph so cards cannot
-    // remain glued to the viewport edge while their event scrolls away.
-    const cardH=Math.max(82,Math.min(118,trackPx*.19)), gap=Math.max(8,Math.min(14,trackPx*.018));
-    // Fit previews to the *actual* rendered timeline height. The old 4-mobile /
-    // 6-desktop cap hid perfectly valid thumbnails on tall phones, tablets and
-    // portrait dashboards even when there was plenty of vertical room.
+    // cards. Keep partially visible cards mounted as they scroll off the edge.
+    const cardH=this._timelineConfiguredPreviewHeight(), gap=Math.max(8,Math.min(14,trackPx*.018));
+    const overscan=this._timelinePreviewOverscanPx();
     const configuredThumbMax=Math.max(0,Math.round(Number(this._config?.timeline?.max_thumbnails ?? 12)));
     const maxCards=this._config.timeline.show_thumbnails && configuredThumbMax>0
-      ? Math.max(1,Math.min(configuredThumbMax,Math.floor((trackPx+gap)/(cardH+gap)))) : 0;
+      ? Math.max(1,Math.min(configuredThumbMax,Math.ceil((trackPx+2*overscan+gap)/(cardH+gap)))) : 0;
     const candidates=visualGroups.map(group=>({
       group,
       cluster:group.anchorItem.cluster,
       ev:group.anchorItem.ev,
       ts:group.ts,
-      y:(yPct(group.ts)/100)*trackPx
-    }));
+      y:(.5+(focus-Number(group.ts))/span)*trackPx
+    })).filter(c=>c.y>=-overscan && c.y<=trackPx+overscan);
     const chosen=[];
     const selectedCandidate=this._timelineSelected
       ? candidates.find(c=>c.group.events.some(ev=>String(ev.id)===String(this._timelineSelected)))
@@ -10411,15 +11190,15 @@ _renderTimeline(forceFull=false) {
 
     chosen.forEach(({group,cluster,ev,y,ts})=>{
       const info=ev._tl||this._timelineLabelInfo(ev);
-      const dur=this._dur(ev), label=info.display;
-      const sub=info.sub?`<span class="t-sub">${info.sub}</span>`:'';
+      const dur=this._dur(ev), label=escapeHtml(info.display);
+      const sub=info.sub?`<span class="t-sub">${escapeHtml(info.sub)}</span>`:'';
       const count=group.totalDetections>1?`<span class="t-count">${group.totalDetections} detections</span>`:'';
-      const thumbUrl=this._timelineThumb(ev);
+      const thumbUrl=escapeHtml(this._timelineThumb(ev));
       const thumb=(ev.has_snapshot||ev.has_clip||ev.thumbnail)
         ? `<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="eager" decoding="async" alt="${label}"><div class="t-ph thumb-fallback" style="display:none">${timelineGlyph(info.key)}</div>`
         : `<div class="t-ph thumb-fallback">${timelineGlyph(info.key)}</div>`;
       const cardTop=y-cardH/2;
-      html+=`<button type="button" class="t-preview" data-event-id="${ev.id}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
+      html+=`<button type="button" class="t-preview" data-event-id="${escapeHtml(ev.id)}" data-ts="${ts}" data-start="${group.startTs}" data-end="${group.endTs}" style="top:${cardTop}px" aria-label="Play ${label} event at ${this._timelineTime(ts)}">
         <div class="t-preview-thumb">${thumb}
           <span class="t-badge"><span class="t-badge-glyph">${timelineGlyph(info.key)}</span>${label}</span>
           ${sub}
@@ -10545,24 +11324,28 @@ const timelineRenderMethods = mergeMethodGroups(
  */
 // Prototype methods grouped by responsibility.
 const listMethods = {
-_favIcon(ev) { return ev.retain_indefinitely?`<button class="ico fav on" data-fav="${ev.id}">${ICONS.star}</button>`:`<button class="ico fav" data-fav="${ev.id}">${ICONS.starO}</button>`; },
+_favIcon(ev) {
+    const saved = ev.retain_indefinitely;
+    const label = saved ? 'Remove from favorites' : 'Add to favorites';
+    return `<button class="ico fav${saved ? ' on' : ''}" data-fav="${escapeHtml(ev.id)}" title="${label}" aria-label="${label}">${saved ? ICONS.star : ICONS.starO}</button>`;
+  },
 
 _eventCardHTML(ev,expanded,compact=false) {
     const col=labelColor(ev.label); const score=ev.top_score!=null?Math.round(ev.top_score*100)+'%':'';
-    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?eventZones[0]:''; const subl=ev.sub_label?`<span class="subl">${ev.sub_label}</span>`:'';
-    const desc=expanded&&ev.data?.description?`<div class="desc">${ev.data.description}</div>`:'';
-    const thumbUrl=this._mediaForEvent(ev,'thumbnail.jpg');
+    const eventZones=this._eventZoneList(ev); const zone=eventZones.length?escapeHtml(eventZones[0]):''; const subl=ev.sub_label?`<span class="subl">${escapeHtml(ev.sub_label)}</span>`:'';
+    const desc=expanded&&ev.data?.description?`<div class="desc">${escapeHtml(ev.data.description)}</div>`:'';
+    const thumbUrl=escapeHtml(this._mediaForEvent(ev,'thumbnail.jpg'));
     const thumb=ev.has_snapshot||ev.has_clip?`<img src="${thumbUrl}" data-frigate-thumb="1" data-thumb-src="${thumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`:`<div class="tph thumb-fallback">${timelineGlyph((ev._tl||this._timelineLabelInfo(ev)).key)}</div>`;
     const badge=ev.has_clip?'<span class="bc">clip</span>':(ev.has_snapshot?'<span class="bs">snap</span>':'');
-    const dlClip=ev.has_clip?`<button class="ico" data-dl="${ev.id}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
-    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${ev.id}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
+    const dlClip=ev.has_clip?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="clip.mp4" title="Download clip">${ICONS.download}</button>`:'';
+    const dlSnap=ev.has_snapshot?`<button class="ico" data-dl="${escapeHtml(ev.id)}" data-dl-file="snapshot.jpg" title="Download snapshot">${ICONS.snapshot}</button>`:'';
     // show camera name in multi-cam all-events mode
-    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${(ev.camera||'').replace(/_/g,' ')}</span>`:'';
+    const camLabel=(this._eventsMode==='all'&&this._config.cameras.length>1)?`<span class="cam-badge">${escapeHtml((ev.camera||'').replace(/_/g,' '))}</span>`:'';
     // compact: wrap everything in a tighter layout, actions horizontal
-    return `<div class="ec${compact?' compact':''}" data-ev="${ev.id}">
+    return `<div class="ec${compact?' compact':''}" data-ev="${escapeHtml(ev.id)}">
       <div class="et">${thumb}<div class="ed">${this._dur(ev)}s</div></div>
       <div class="ei">
-        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${cap(ev.label)}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
+        <div class="etop"><span class="tb" style="background:${col}33;color:${col}">${escapeHtml(cap(ev.label))}</span>${subl}${badge}${camLabel}${score?`<span class="esc">${score}</span>`:''}</div>
         <div class="em"><span>${ICONS.clock}${this._time(ev.start_time)}</span>${zone?`<span>${ICONS.pin}${zone}</span>`:''}</div>
         ${desc}
       </div>
@@ -10605,7 +11388,7 @@ _renderRecordings(list) {
         <div class="ric">${ICONS.recordings}</div>
         <div class="rinf">
           <div class="rt">${this._time(r.start_time)} – ${this._time(r.end_time||Date.now()/1000)}</div>
-          <div class="rsub">${dur}${r.events?' · '+r.events+' ev':''}${seekHint}</div>
+          <div class="rsub">${dur}${r.events?' · '+escapeHtml(r.events)+' ev':''}${seekHint}</div>
         </div>
         <div class="rp">▶</div>
       </div>`;
@@ -10623,11 +11406,11 @@ _renderReviews(list) {
     list.innerHTML=head+revs.map(r=>{
       const sev=r.severity==='alert'?'alert':'detection';
       const objs=this._reviewLabelList(r).map(x=>this._filterDisplayName('label',x)).join(', ');
-      const title=r.data?.metadata?.title||objs||cap(r.severity);
+      const title=escapeHtml(r.data?.metadata?.title||objs||cap(r.severity));
       const firstDet=(r.data?.detections&&r.data.detections[0])||'';
       const reviewed=r.has_been_reviewed;
-      const reviewThumbUrl=firstDet?this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg'):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
-      return`<div class="rev ${sev}" data-review-id="${r.id}" ${firstDet?`data-review-open="${firstDet}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark>${ICONS.reviews}</button>`}</div>`;
+      const reviewThumbUrl=firstDet?escapeHtml(this._mediaForEvent({id:firstDet,camera:r.camera},'thumbnail.jpg')):''; const thumb=firstDet?`<div class="rev-th"><img src="${reviewThumbUrl}" data-frigate-thumb="1" data-thumb-src="${reviewThumbUrl}" loading="lazy"><div class="tph thumb-fallback" style="display:none">${ICONS.reviews}</div></div>`:'';
+      return`<div class="rev ${sev}" data-review-id="${escapeHtml(r.id)}" ${firstDet?`data-review-open="${escapeHtml(firstDet)}"`:''}><div class="rev-sev ${sev}"></div>${thumb}<div class="rev-inf"><div class="rev-t">${title}</div><div class="rev-m">${this._time(r.start_time)} · ${cap(sev)}${reviewed?' · ✓':firstDet?' · tap':''}</div></div>${reviewed?'':`<button class="ico" data-mark title="Mark as reviewed" aria-label="Mark as reviewed">${ICONS.reviews}</button>`}</div>`;
     }).join('');
   }
 };
@@ -10965,7 +11748,7 @@ const multiviewControllerMethods = {
     if(!grid)return;
     grid.style.display='';
     grid.style.position='relative';
-    await this._mountGrid();
+    await this._mountGrid({live:false});
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
 
     const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
@@ -11025,7 +11808,11 @@ const multiviewControllerMethods = {
   },
 
   _setViewMode(mode, options={}) {
-    if(mode!=='grid'&&this._multiPlaybackSession)this._cancelMultiRecordingPlayback();
+    if (mode !== 'grid' && this._multiPlaybackSession) {
+      this._cancelMultiRecordingPlayback();
+      this._playing = null;
+      this._playbackReturnViewMode = null;
+    }
     return liveMethods._setViewMode.call(this,mode,options);
   }
 };
@@ -11046,12 +11833,12 @@ const multiviewTimelineMethods = {
       const active=current!=='all'&&label===current;
       const display=this._filterDisplayName('label',label);
       const activeStyle=active?'background:var(--c-acc-bg)!important;border-color:var(--c-acc-bdr)!important;color:var(--c-acc-text)!important;':'';
-      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${label}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${display}</button>`;
+      return `<button type="button" class="lg tl-detection-legend${active?' active':''}" data-legend-label="${escapeHtml(label)}" aria-pressed="${active?'true':'false'}" style="appearance:none;-webkit-appearance:none;font:inherit;cursor:pointer;touch-action:manipulation;${activeStyle}"><i>${timelineGlyph(label)}</i>${escapeHtml(display)}</button>`;
     }).join('');
     if(this._eventsMode==='all'){
       this._config.cameras.forEach((c,i)=>{
         const color=CAM_COLORS[i%CAM_COLORS.length].replace('.5','1').replace('rgba','rgb').replace(',1)',')');
-        html+=`<span class="lg"><i style="background:${color}"></i>${cap(camDisplayName(c))} rec</span>`;
+        html+=`<span class="lg"><i style="background:${color}"></i>${escapeHtml(cap(camDisplayName(c)))} rec</span>`;
       });
     }else{
       html+=`<span class="lg"><i style="background:${CAM_COLORS[0].replace('.5','1').replace('rgba','rgb').replace(',1)',')')}"></i>Rec</span>`;
@@ -11082,10 +11869,6 @@ const multiviewTimelineMethods = {
     return browserMethods._click.call(this,e);
   },
 
-  _timelineConfiguredPreviewHeight() {
-    return Math.max(48,Math.min(140,Math.round(Number(this._config?.timeline?.thumbnail_size ?? 84))));
-  },
-
   _syncTimelinePreviewGeometry() {
     const track=this._$('#tl-track');
     if(!track)return;
@@ -11094,8 +11877,8 @@ const multiviewTimelineMethods = {
     const s=Number(this._winStart),e=Number(this._winEnd);
     const span=Math.max(1,e-s);
     const focus=Number.isFinite(Number(this._timelineFocusTs))?Number(this._timelineFocusTs):e;
-    const trackPx=Math.max(1,Number(track.clientHeight)||Number(track.getBoundingClientRect?.().height)||420);
-    const yPct=ts=>Math.max(0,Math.min(100,50+((focus-Number(ts))/span)*100));
+    const trackPx=this._timelineTrackHeight(track);
+    const yPct=ts=>50+((focus-Number(ts))/span)*100;
     for(const preview of track.querySelectorAll('.t-preview[data-ts]')){
       const ts=Number(preview.dataset.ts);
       preview.style.setProperty('height',`${h}px`,'important');
@@ -11389,6 +12172,9 @@ const responsiveUxMethods = {
     card.classList.toggle('mobile',mobile);
     card.classList.toggle('dashboard-split',split);
     card.classList.toggle('workstation',workstation);
+    // Resize the same tiles so changing orientation keeps the streams and clock.
+    card.classList.toggle('grid-stacked', this._config?.grid_columns === 1 ||
+      (this._config?.stack_on_mobile !== false && w > 0 && w < 500));
 
     const galleryOpen=!!this._galleryMode;
     const timelineEnabled=this._config?.timeline?.enabled!==false;
@@ -11706,6 +12492,7 @@ const playbackLayoutMethods = {
 
     if(returnToGrid) {
       workspace.card?.classList.add('playback-fullcard');
+      this._clearGrid?.();
       saveStyle(workspace.card,'playbackColumnHeight','--workspace-column-h');
       saveStyle(workspace.layout,'playbackDisplay','display');
       saveStyle(workspace.layout,'playbackGridColumns','grid-template-columns');
@@ -11830,8 +12617,11 @@ class SightlineCard extends HTMLElement {
     return document.createElement(`${CARD_TAG}-editor`);
   }
 
-  static getStubConfig() {
-    return { camera_entity: 'camera.front_door' };
+  static getStubConfig(hass) {
+    const camera = Object.values(hass?.states || {}).find(state =>
+      state.entity_id?.startsWith('camera.') && state.attributes?.camera_name &&
+      (state.attributes.client_id || state.attributes.mqtt_client_id));
+    return camera ? { camera_entity: camera.entity_id } : {};
   }
 }
 
@@ -11980,7 +12770,7 @@ _render() {
       ? this._config.cameras
       : (this._config?.camera_entity ? [{ entity: this._config.camera_entity, name: this._config?.title || '' }] : [{ entity: '', name: '' }]);
 
-    const esc=(v)=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const esc=escapeHtml;
     const opts = (sel) => entityList.map(e => `<option value="${esc(e)}" ${e===sel?'selected':''}>${esc(this._entityOptionLabel(e))}</option>`).join('');
 
     const camRows = cams.map((c,i) => `
@@ -11990,12 +12780,12 @@ _render() {
             <option value="">— select camera —</option>
             ${opts(c.entity||'')}
           </select>
-          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${c.name||''}">
+          <input type="text" name="cam-name-${i}" class="cn" data-cam-name="${i}" placeholder="Display name (optional)" value="${esc(c.name)}">
           ${cams.length > 1 ? `<button class="xb" data-remove-cam="${i}" title="Remove">✕</button>` : ''}
         </div>
         <div class="cam-advanced">
-          <input type="text" class="tf" data-cam-client="${i}" placeholder="Frigate instance/client ID (optional)" value="${c.frigate_client_id||''}">
-          <input type="text" class="tf" data-cam-stream="${i}" placeholder="go2rtc stream name (optional)" value="${c.go2rtc_stream||''}">
+          <input type="text" class="tf" data-cam-client="${i}" placeholder="Frigate instance/client ID (optional)" value="${esc(c.frigate_client_id||'')}">
+          <input type="text" class="tf" data-cam-stream="${i}" placeholder="go2rtc stream name (optional)" value="${esc(c.go2rtc_stream||'')}">
         </div>
       </div>`).join('');
 
@@ -12052,7 +12842,7 @@ _render() {
       .ed-wrap details.config-group,.ed-wrap .section{color:var(--ed-text)!important;}
       .ed-wrap input:disabled,.ed-wrap select:disabled{opacity:.48;cursor:not-allowed;}
       .chk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
-    
+
 </style>
     <div class="ed-wrap ${editorDark?'dark':''}">
       <div>
@@ -12069,8 +12859,8 @@ _render() {
               <input type="checkbox" id="use_accent" ${this._config?.accent_color?'checked':''}> Custom accent
             </label>
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="color" id="accent_color" value="${this._config?.accent_color||'#3b82f6'}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
-              <span style="font-size:11px;color:#6b7280" id="accent_lbl">${this._config?.accent_color||'#3b82f6'}</span>
+              <input type="color" id="accent_color" value="${esc(this._config?.accent_color||'#3b82f6')}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
+              <span style="font-size:11px;color:#6b7280" id="accent_lbl">${esc(this._config?.accent_color||'#3b82f6')}</span>
             </div>
           </div>
           <div>
@@ -12078,8 +12868,8 @@ _render() {
               <input type="checkbox" id="use_bg" ${this._config?.bg_color?'checked':''}> Custom background
             </label>
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="color" id="bg_color" value="${this._config?.bg_color||'#1c2233'}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
-              <span style="font-size:11px;color:#6b7280" id="bg_lbl">${this._config?.bg_color||'#1c2233'}</span>
+              <input type="color" id="bg_color" value="${esc(this._config?.bg_color||'#1c2233')}" style="width:40px;height:30px;border:none;padding:2px;border-radius:6px;cursor:pointer">
+              <span style="font-size:11px;color:#6b7280" id="bg_lbl">${esc(this._config?.bg_color||'#1c2233')}</span>
             </div>
           </div>
         </div>
@@ -12111,11 +12901,20 @@ _render() {
         </div>
         ${usableCamCount<2?'<small class="mini-help">Multiview becomes available when at least two camera entities are configured.</small>':''}
         <div style="margin-top:8px">
+          <label class="chk-lbl"><input type="checkbox" id="stack_on_mobile" ${this._config?.stack_on_mobile!==false?'checked':''}> Stack cameras on narrow cards</label>
+          <label><span class="field-label">Multiview columns</span>
+            <select id="grid_columns" class="tf">
+              <option value="2" ${Number(this._config?.grid_columns)!==1?'selected':''}>Two</option>
+              <option value="1" ${Number(this._config?.grid_columns)===1?'selected':''}>One on all screens</option>
+            </select>
+          </label>
+        </div>
+        <div style="margin-top:8px">
           <label class="chk-lbl"><input type="checkbox" name="rotate_on_load" id="rotate_on_load" ${rotateOnLoad?'checked':''} ${usableCamCount<2?'disabled':''}> Auto-rotate on load</label>
         </div>
         <div style="margin-top:6px">
           <label><span style="font-size:11px;color:#6b7280">Rotate interval (seconds, 0 = use default ${DEFAULT_ROTATE_S}s)</span>
-            <input name="rotate_seconds" class="tf" id="rotate_seconds" type="number" value="${this._config?.rotate_seconds??0}" min="0" style="margin-top:3px">
+            <input name="rotate_seconds" class="tf" id="rotate_seconds" type="number" value="${esc(this._config?.rotate_seconds??0)}" min="0" style="margin-top:3px">
           </label>
         </div>
       </div>
@@ -12133,7 +12932,7 @@ _render() {
       <div class="section">
         <span class="field-label">Stream height (vh, optional)</span>
         <input name="stream_height" class="tf" id="stream_height" type="number"
-          value="${this._config?.stream_height||''}" min="20" max="100"
+          value="${esc(this._config?.stream_height||'')}" min="20" max="100"
           placeholder="Blank = use aspect ratio">
         <small class="mini-help">Blank: Aspect ratio controls the player height. Set a value (for example 50) to force 50vh on the dashboard; an explicit height intentionally overrides Aspect ratio. The editor preview scales/caps this only for readability.</small>
       </div>
@@ -12143,12 +12942,19 @@ _render() {
         <div class="radio-row" style="margin-bottom:8px">
           <label class="radio-lbl"><input type="radio" name="stream_type" value="webrtc" ${(this._config?.stream_type||'webrtc')==='webrtc'?'checked':''}> WebRTC</label>
           <label class="radio-lbl"><input type="radio" name="stream_type" value="hls" ${this._config?.stream_type==='hls'?'checked':''}> HLS</label>
+          <label class="radio-lbl"><input type="radio" name="stream_type" value="mse" ${this._config?.stream_type==='mse'?'checked':''}> MSE (go2rtc)</label>
         </div>
-        <small style="color:#6b7280;font-size:11px">WebRTC needs a backend that supports it (go2rtc bundled in Frigate 0.13+, or RTSPtoWebRTC). If a stream won't start, switch back to HLS.</small>
+        <small style="color:#6b7280;font-size:11px">MSE uses go2rtc through the Frigate integration and falls back to the Home Assistant camera. Talk temporarily uses WebRTC.</small>
 
         <div style="margin-top:10px">
           <label class="chk-lbl">
             <input type="checkbox" id="stream_resizable" ${this._config?.stream_resizable?'checked':''}> Let me drag-resize the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_zoom" ${this._config?.live_zoom!==false?'checked':''}> Pinch (or Ctrl+scroll) to zoom the live view
+          </label>
+          <label class="chk-lbl">
+            <input type="checkbox" id="live_fill_width" ${this._config?.live_fill_width!==false?'checked':''}> Fill the full width with the live video (makes the card taller instead of showing side bars)
           </label>
         </div>
 
@@ -12164,7 +12970,7 @@ _render() {
             }).join('')}
           </select>
           <input class="tf" id="aspect_ratio_custom" type="text" placeholder="e.g. 3:2"
-            value="${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? this._config.aspect_ratio : ''}"
+            value="${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? esc(this._config.aspect_ratio) : ''}"
             style="margin-top:6px;display:${(this._config?.aspect_ratio && !['16:9','4:3','1:1','21:9','9:16','auto'].includes(this._config.aspect_ratio)) ? 'block' : 'none'}">
         </div>
       </div>
@@ -12172,8 +12978,8 @@ _render() {
       <div class="section">
         <span class="field-label">Data & browser</span>
         <div class="adv-grid">
-          <label><span class="field-label">Browser history window (hours)</span><input class="tf" id="window_hours" type="number" min="1" max="720" value="${this._config?.window_hours||24}"><small class="mini-help">Initial events/reviews history loaded for browsing.</small></label>
-          <label><span class="field-label">Refresh interval (seconds)</span><input class="tf" id="refresh_seconds" type="number" min="15" max="3600" value="${this._config?.refresh_seconds||45}"><small class="mini-help">Background Frigate metadata/event refresh.</small></label>
+          <label><span class="field-label">Browser history window (hours)</span><input class="tf" id="window_hours" type="number" min="1" max="720" value="${esc(this._config?.window_hours||24)}"><small class="mini-help">Initial events/reviews history loaded for browsing.</small></label>
+          <label><span class="field-label">Refresh interval (seconds)</span><input class="tf" id="refresh_seconds" type="number" min="15" max="3600" value="${esc(this._config?.refresh_seconds||45)}"><small class="mini-help">Background Frigate metadata/event refresh.</small></label>
           <label><span class="field-label">Reviews default</span><select class="tf" id="reviewed_default"><option value="all" ${(med.reviewed_default||'all')==='all'?'selected':''}>All</option><option value="unreviewed" ${med.reviewed_default==='unreviewed'?'selected':''}>Unreviewed</option><option value="reviewed" ${med.reviewed_default==='reviewed'?'selected':''}>Reviewed</option></select></label>
         </div>
       </div>
@@ -12182,7 +12988,7 @@ _render() {
         <summary>Timeline</summary>
         <div class="adv-grid">
           <label class="chk-lbl"><input type="checkbox" id="timeline_enabled" ${tl.enabled!==false?'checked':''}> Show timeline on Live</label>
-          <label><span class="field-label">Default zoom (minutes)</span><input class="tf" id="timeline_default_minutes" type="number" min="5" max="60" value="${tl.default_minutes??10}"></label>
+          <label><span class="field-label">Default zoom (minutes)</span><input class="tf" id="timeline_default_minutes" type="number" min="5" max="60" value="${esc(tl.default_minutes??10)}"></label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_thumbnails" ${tl.show_thumbnails!==false?'checked':''}> Event thumbnails</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_glyphs" ${tl.show_glyphs!==false?'checked':''}> Detection glyphs</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_legend" ${tl.show_legend!==false?'checked':''}> Detection legend</label>
@@ -12190,20 +12996,20 @@ _render() {
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_filter_button" ${tl.show_filter_button!==false?'checked':''}> Filter button</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_show_calendar_button" ${tl.show_calendar_button!==false?'checked':''}> Calendar button</label>
           <label class="chk-lbl"><input type="checkbox" id="timeline_clustering" ${tl.clustering!==false?'checked':''}> Cluster nearby detections</label>
-          <label><span class="field-label">Same-label merge gap (s)</span><input class="tf" id="timeline_same_label_cluster_seconds" type="number" min="0" max="120" value="${tl.same_label_cluster_seconds??12}"></label>
-          <label><span class="field-label">Burst cluster max gap (s)</span><input class="tf" id="timeline_visual_cluster_max_seconds" type="number" min="0" max="300" value="${tl.visual_cluster_max_seconds??60}"></label>
-          <label><span class="field-label">Max glyphs per burst</span><input class="tf" id="timeline_max_glyphs" type="number" min="1" max="6" value="${tl.max_glyphs??3}"></label>
-          <label><span class="field-label">Glyph min size (px)</span><input class="tf" id="timeline_glyph_min_px" type="number" min="12" max="40" value="${tl.glyph_min_px??20}"></label>
-          <label><span class="field-label">Glyph max size (px)</span><input class="tf" id="timeline_glyph_max_px" type="number" min="12" max="48" value="${tl.glyph_max_px??30}"></label>
-          <label><span class="field-label">Max visible thumbnails</span><input class="tf" id="timeline_max_thumbnails" type="number" min="0" max="24" value="${tl.max_thumbnails??12}"><small class="mini-help">0 hides them. Actual count still adapts to timeline height.</small></label>
+          <label><span class="field-label">Same-label merge gap (s)</span><input class="tf" id="timeline_same_label_cluster_seconds" type="number" min="0" max="120" value="${esc(tl.same_label_cluster_seconds??12)}"></label>
+          <label><span class="field-label">Burst cluster max gap (s)</span><input class="tf" id="timeline_visual_cluster_max_seconds" type="number" min="0" max="300" value="${esc(tl.visual_cluster_max_seconds??60)}"></label>
+          <label><span class="field-label">Max glyphs per burst</span><input class="tf" id="timeline_max_glyphs" type="number" min="1" max="6" value="${esc(tl.max_glyphs??3)}"></label>
+          <label><span class="field-label">Glyph min size (px)</span><input class="tf" id="timeline_glyph_min_px" type="number" min="12" max="40" value="${esc(tl.glyph_min_px??20)}"></label>
+          <label><span class="field-label">Glyph max size (px)</span><input class="tf" id="timeline_glyph_max_px" type="number" min="12" max="48" value="${esc(tl.glyph_max_px??30)}"></label>
+          <label><span class="field-label">Max visible thumbnails</span><input class="tf" id="timeline_max_thumbnails" type="number" min="0" max="24" value="${esc(tl.max_thumbnails??12)}"><small class="mini-help">0 hides them. Actual count still adapts to timeline height.</small></label>
         </div>
       </details>
 
       <details class="config-group">
         <summary>Recording downloads</summary>
         <div class="adv-grid">
-          <label><span class="field-label">Initial trim range (seconds)</span><input class="tf" id="download_default_range_seconds" type="number" min="2" max="1800" value="${dl.default_range_seconds??60}"></label>
-          <label><span class="field-label">Maximum trim range (minutes)</span><input class="tf" id="download_max_range_minutes" type="number" min="1" max="720" value="${dl.max_range_minutes??120}"></label>
+          <label><span class="field-label">Initial trim range (seconds)</span><input class="tf" id="download_default_range_seconds" type="number" min="2" max="1800" value="${esc(dl.default_range_seconds??60)}"></label>
+          <label><span class="field-label">Maximum trim range (minutes)</span><input class="tf" id="download_max_range_minutes" type="number" min="1" max="720" value="${esc(dl.max_range_minutes??120)}"></label>
         </div>
       </details>
 
@@ -12219,7 +13025,7 @@ _render() {
         </label>
         <label><span style="font-size:11px;color:#6b7280">Talk session disconnect delay (seconds; 0 = keep connected)</span>
           <input name="two_way_audio_disconnect_seconds" class="tf" id="two_way_audio_disconnect_seconds" type="number" min="0" step="1"
-            value="${this._config?.two_way_audio_disconnect_seconds ?? 90}" style="margin-top:3px">
+            value="${esc(this._config?.two_way_audio_disconnect_seconds ?? 90)}" style="margin-top:3px">
         </label>
         <small style="color:#6b7280;font-size:11px">Live video and talk are routed only through the Home Assistant Frigate integration's authenticated <code>/api/frigate/&lt;instance&gt;/go2rtc/…</code> proxy. The card never connects the browser directly to a Frigate or go2rtc host.</small>
         <small style="color:#6b7280;font-size:11px">
@@ -12338,6 +13144,8 @@ _u() {
     // default view
     const dv = this.querySelector('input[name="default_view"]:checked')?.value || 'single';
     c.default_view = (dv==='multiview' && cams.length>1) ? 'multiview' : 'single';
+    c.stack_on_mobile = this.querySelector('#stack_on_mobile')?.checked !== false;
+    c.grid_columns = g('grid_columns') === '1' ? 1 : 2;
     // rotate on load only has meaning with multiple configured cameras
     c.rotate_on_load = cams.length>1 && this.querySelector('#rotate_on_load')?.checked === true;
     // hidden tabs
@@ -12347,8 +13155,11 @@ _u() {
     const sh = this.querySelector('#stream_height')?.value;
     c.stream_height = sh ? Math.max(20,Math.min(100,Number(sh))) : null;
     // live stream: protocol, resizable, aspect ratio
-    c.stream_type = this.querySelector('input[name="stream_type"]:checked')?.value === 'hls' ? 'hls' : 'webrtc';
+    const streamType = this.querySelector('input[name="stream_type"]:checked')?.value;
+    c.stream_type = ['hls','mse'].includes(streamType) ? streamType : 'webrtc';
     c.stream_resizable = this.querySelector('#stream_resizable')?.checked === true;
+    c.live_zoom = this.querySelector('#live_zoom')?.checked !== false;
+    c.live_fill_width = this.querySelector('#live_fill_width')?.checked !== false;
     const arPreset = this.querySelector('#aspect_ratio_preset')?.value || 'auto';
     if (arPreset === 'custom') {
       const custom = this.querySelector('#aspect_ratio_custom')?.value?.trim();

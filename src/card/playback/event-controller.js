@@ -5,7 +5,7 @@
  * stable so existing card behavior and tests remain unchanged.
  */
 import { ICONS } from '../../constants.js';
-import { cap } from '../../helpers.js';
+import { cap, escapeHtml } from '../../helpers.js';
 
 export const eventPlaybackControllerMethods = {
 _allDisplayEvents() {
@@ -27,16 +27,17 @@ async _openInGridSlot(id) {
     const slots = grid?.querySelectorAll('.grid-slot:not(.placeholder)');
     const slot = slots?.[camIdx < 0 ? 0 : camIdx];
     if (!slot) { this._open(id); return; } // fallback to single view
+    this._closeMse(slot);
 
     const isSnap = this._tab === 'snapshot' || (!ev.has_clip && ev.has_snapshot);
-    const camName = cap((ev.camera||'').replace(/_/g,' '));
+    const camName = escapeHtml(cap((ev.camera||'').replace(/_/g,' ')));
     const token = ++this._playSeq;
     slot.innerHTML = `<div class="ph skel-stream"></div><div class="grid-label">${camName}</div>`;
     if (isSnap) {
       const url = await this._resolveFrigateMedia(ev, 'snapshot');
       if (this._playSeq !== token) return;
       slot.innerHTML = `
-        <img src="${url}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
+        <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:contain;background:#000;display:block">
         <div class="grid-label">${camName}</div>
         <button class="grid-close-btn" data-restore-slot="${camIdx}" title="Back to live">✕</button>
         ${this._isIOSRecordingPlatform()?'':`<button class="grid-fs-btn" data-slot-fs title="Fullscreen">${ICONS.expand}</button>`}`;
@@ -48,7 +49,7 @@ async _openInGridSlot(id) {
       player.style.cssText = 'width:100%;height:100%;display:block;background:#000';
       slot.appendChild(player);
       const label = document.createElement('div');
-      label.className = 'grid-label'; label.textContent = camName;
+      label.className = 'grid-label'; label.textContent = cap((ev.camera||'').replace(/_/g,' '));
       slot.appendChild(label);
       const close = document.createElement('button');
       close.className = 'grid-close-btn'; close.dataset.restoreSlot = String(camIdx);
@@ -167,7 +168,7 @@ _showLive() {
     // causes visible reconnects and is especially fragile on iOS.
     // When a tab with Live hidden is about to load its paused home item, do not
     // start (and immediately tear down) a live stream in between.
-    if(this._suppressLiveMount) return;
+    if(this._suppressLiveMount || this._viewMode==='grid') return;
     if(!this._engine){ this._mountEngine(); }
     else if(wasPlaying){ this._engine.style.display='block'; }
   },
@@ -295,6 +296,6 @@ async _showSnapshot(ev) {
     const token = ++this._playSeq;
     const url = await this._resolveFrigateMedia(ev, 'snapshot');
     if (this._playSeq !== token) return;
-    v.innerHTML=`<img class="snap" src="${url}">`;
+    v.innerHTML=`<img class="snap" src="${escapeHtml(url)}">`;
   }
 };

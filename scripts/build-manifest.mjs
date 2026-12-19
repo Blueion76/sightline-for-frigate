@@ -20,10 +20,13 @@ export const BUNDLE_MODULES = [
 
   // Live camera discovery, transport and presentation.
   'src/card/live/discovery.js',
+  'src/card/live/mse.js',
   'src/card/live/engine.js',
   'src/card/live/webrtc.js',
   'src/card/live/fullscreen.js',
   'src/card/live/view.js',
+  'src/card/live/zoom.js',
+  'src/card/live/fit.js',
   'src/card/live.js',
 
   // Two-way audio / microphone lifecycle.

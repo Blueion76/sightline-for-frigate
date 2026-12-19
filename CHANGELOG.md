@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Live now supports MSE through the Frigate integration, with individual Home Assistant fallback for each camera.
+- Added a live speaker toggle for Home Assistant camera streams and fixed competing mounts during camera switches.
+- Multiview stacks below 500 pixels by default. Use `stack_on_mobile` and `grid_columns` to change the layout.
+- Added live pinch zoom, pan, double-tap and full-width sizing. The visual editor exposes the new options.
+- Escaped Frigate and configuration values in rendered text and attributes.
+- Kept timeline thumbnails aligned during slow scrolling and duration bars visible at the edges. Added accessible labels for favorites and review actions.
+
 ## 1.2.0
 
 - `hidden_tabs` now accepts `live`, and the visual editor has a matching **Live** checkbox. With Live hidden, the card starts on `default_tab` (or the first visible tab), and "Back" buttons and reaching LIVE on the timeline return to the last visible media tab (for example **Back to Clips**) instead of a Live view with no navigation button. At least one tab always remains visible; hiding every tab keeps Live. With Live hidden, Reviews and Clips rest on their newest item instead of a live stream: on first load, page refresh, switching tabs and after **Back**, the newest review or retained clip is loaded paused in the player (without a Back button) and the timeline is centered on it. The timeline's **Jump to now** button becomes **Jump to latest** and returns to that newest item. Multiview keeps its live grid.

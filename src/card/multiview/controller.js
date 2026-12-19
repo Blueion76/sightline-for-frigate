@@ -60,7 +60,7 @@ export const multiviewControllerMethods = {
     if(!grid)return;
     grid.style.display='';
     grid.style.position='relative';
-    await this._mountGrid();
+    await this._mountGrid({live:false});
     if(session!==this._multiPlaybackSession||token!==this._playSeq)return;
 
     const slots=[...grid.querySelectorAll('.grid-slot:not(.placeholder)')];
@@ -120,7 +120,11 @@ export const multiviewControllerMethods = {
   },
 
   _setViewMode(mode, options={}) {
-    if(mode!=='grid'&&this._multiPlaybackSession)this._cancelMultiRecordingPlayback();
+    if (mode !== 'grid' && this._multiPlaybackSession) {
+      this._cancelMultiRecordingPlayback();
+      this._playing = null;
+      this._playbackReturnViewMode = null;
+    }
     return liveMethods._setViewMode.call(this,mode,options);
   }
 };

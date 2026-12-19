@@ -14,6 +14,8 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       return;
     }
     this._watchAutoAspectMedia(vid);
+    this._applyLiveFit?.();
+    this._applyLiveFit?.();
     if(vid._frigateLiveFsCleanup) return;
 
     const wrap=this.shadowRoot?.querySelector('#eng-wrap');
@@ -93,12 +95,22 @@ _wireLiveFsNudge(engineEl, attempt=0) {
       }
     };
 
+    const syncAudio = () => {
+      if (this._engine !== engineEl || this._playing) return;
+      const enabled = !vid.muted && vid.volume > 0;
+      if (this._liveAudioEnabled === enabled) return;
+      this._liveAudioEnabled = enabled;
+      if (engineEl !== vid) engineEl.muted = !enabled;
+      this._renderStreamCtrl();
+    };
+    vid.addEventListener('volumechange', syncAudio);
     vid.addEventListener('webkitbeginfullscreen',onBegin);
     vid.addEventListener('webkitendfullscreen',onEnd);
     vid.addEventListener('webkitpresentationmodechanged',onPresentation);
     vid.addEventListener('pause',onPause);
 
     const cleanup=()=>{
+      vid.removeEventListener('volumechange', syncAudio);
       vid.removeEventListener('webkitbeginfullscreen',onBegin);
       vid.removeEventListener('webkitendfullscreen',onEnd);
       vid.removeEventListener('webkitpresentationmodechanged',onPresentation);

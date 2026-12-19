@@ -4,6 +4,8 @@
  * Methods are composed onto SightlineCard.prototype; method names are kept
  * stable so existing card behavior and tests remain unchanged.
  */
+import { escapeHtml } from '../../helpers.js';
+
 export const timelineFilterMethods = {
 _normalizeLiveFilterState() {
     const labels=this._labels(), faces=this._faces(), zones=this._zones();
@@ -39,9 +41,9 @@ _renderFilter() {
     const p=this.shadowRoot.querySelector('#filter-panel'); if(!p) return;
     this._normalizeLiveFilterState();
     const lbls=['all',...this._labels()]; const faces=['all',...this._faces()]; const zones=['all',...this._zones()];
-    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${val}">${val==='all'?'All':this._filterDisplayName(kind,val)}</button>`;
+    const chip=(val,cur,attr,kind)=>`<button class="chip ${val===cur?'on':''}" data-${attr}="${escapeHtml(val)}">${val==='all'?'All':escapeHtml(this._filterDisplayName(kind,val))}</button>`;
     p.innerHTML=`<div class="frow"><span class="frow-l">Label</span>${lbls.map(l=>chip(l,this._filterLabel,'flabel','label')).join('')}</div>
-      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${v}">${v==='all'?'All':this._faceDisplayName(v)}</button>`).join('')}</div>`:''}
+      ${faces.length>1?`<div class="frow"><span class="frow-l">Face</span>${faces.map(v=>`<button class="chip ${v===this._filterFace?'on':''}" data-fface="${escapeHtml(v)}">${v==='all'?'All':escapeHtml(this._faceDisplayName(v))}</button>`).join('')}</div>`:''}
       <div class="frow"><span class="frow-l">Zone</span>${zones.map(z=>chip(z,this._filterZone,'fzone','zone')).join('')}</div>
       <div class="frow"><span class="frow-l">Show</span>
         <button class="chip ${!this._favOnly?'on':''}" data-favonly="0">All</button>

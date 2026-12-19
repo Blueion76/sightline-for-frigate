@@ -82,7 +82,7 @@ _disconnectMic() {
     if(this._micDisconnectTimer) clearTimeout(this._micDisconnectTimer); this._micDisconnectTimer=null;
     if(this._talkMic){try{this._talkMic.getTracks().forEach(t=>t.stop());}catch(_){} this._talkMic=null;}
     if(this._go2rtcLive && !this._playing && this._viewMode !== 'grid') {
-      this._mountGo2RTCVideo(null).catch(e=>console.warn('[Frigate] go2rtc microphone disconnect reconnect failed',e));
+      this._stopTalk();
     }
   }
 };

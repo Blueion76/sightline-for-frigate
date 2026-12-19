@@ -11,7 +11,7 @@ Sightline brings your Frigate cameras, live view, timeline, clips, recordings, r
 
 ## Features
 
-- WebRTC live view with HLS fallback
+- WebRTC, MSE and HLS live video with single-camera audio and pinch zoom
 - Continuous recording playback and timeline seeking
 - Clips, Recordings, and Reviews browsers
 - Configurable startup tab with optional autoplay of the newest retained clip
@@ -134,6 +134,10 @@ cameras:
     go2rtc_stream: back_yard
 ```
 
+On cards narrower than 500 pixels, Multiview stacks the cameras in a single column. Scroll down to see all feeds. A fixed `stream_height` scrolls the camera rows inside that height. The same timeline and controls apply to the entire grid. Resizing the dashboard keeps the existing players running.
+
+Set `stack_on_mobile: false` to keep the two-column layout on phones. Set `grid_columns: 1` to stack on every screen. Fullscreen keeps the regular grid.
+
 With multiple cameras configured you can switch cameras, use Multiview, or enable automatic rotation. Set `default_view: multiview` to launch directly into the all-camera grid. The legacy value `default_view: grid` remains accepted for backward compatibility. Camera filters are hidden automatically when the card is operating in a single-camera context.
 
 When you open a clip while in grid/Multiview, Sightline temporarily gives playback the full card instead of squeezing the clip into one grid tile. Use the **Back to Multiview** control over the player to return to the camera grid.
@@ -155,8 +159,13 @@ Sightline supports two live stream modes:
 
 | Value | Description |
 | --- | --- |
-| `webrtc` | Default. Low-latency live playback through Frigate/go2rtc and the Home Assistant integration proxy. |
+| `webrtc` | Default. Home Assistant camera playback. With two-way audio enabled, the card first tries go2rtc WebRTC through the Frigate integration. |
+| `mse` | Receive fragmented MP4 video over the authenticated Frigate integration WebSocket. Supports single-camera Live and Multiview. |
 | `hls` | Compatibility fallback if WebRTC is unavailable for a camera/browser. |
+
+For MSE, select **MSE (go2rtc)** in the visual editor or set `stream_type: mse`. Each camera needs a go2rtc stream with a browser-compatible video codec. Use `go2rtc_stream` if the stream name differs from the Frigate camera name. A camera falls back to its Home Assistant player if MSE is unsupported, the connection fails or no video arrives. Talk switches to WebRTC for the call and returns to MSE when the call ends.
+
+Single-camera Live starts muted. Use the speaker button to hear audio from a camera with an audio track. Older Home Assistant players may briefly reconnect when you first unmute. Multiview tiles stay muted. Pinch or Ctrl+scroll to zoom, drag to pan and use the zoom indicator to reset. Double-tap toggles zoom on touchscreens.
 
 Example:
 
@@ -191,7 +200,7 @@ To force the live area to a viewport-relative height instead, set `stream_height
 stream_height: 50
 ```
 
-That means `50vh`. An explicit `stream_height` intentionally overrides `aspect_ratio` for the player height.
+That means `50vh`. An explicit `stream_height` overrides `aspect_ratio`. Set `live_fill_width: false` to keep that exact height when fitting the full picture would require a taller player.
 
 ## Responsive / full-dashboard layout
 
@@ -388,16 +397,20 @@ If `bg_color` is set, that color becomes the tint for the translucent card surfa
 | `cameras` | required | One to four Frigate camera definitions. |
 | `window_hours` | `24` | Initial media-browser history range. |
 | `refresh_seconds` | `45` | Frigate metadata/event refresh interval. Minimum 15 seconds. |
-| `default_view` | `single` | `single` or `grid` when multiple cameras exist. |
+| `default_view` | `single` | `single` or `multiview` for multiple cameras. `grid` is also accepted. |
+| `stack_on_mobile` | `true` | Use one camera per row below 500 pixels of card width. |
+| `grid_columns` | `2` | Set to `1` to stack at any width. Narrow cards also follow `stack_on_mobile`. |
 | `default_tab` | `live` | Initial tab: `live`, `clips`, `recordings`, or `reviews`. |
 | `autoplay_latest_clip` | `false` | When starting on Clips, automatically open the newest retained clip once. |
 | `rotate_on_load` | `false` | Begin automatic camera rotation. |
 | `rotate_seconds` | `0` | Rotation interval; `0` uses Sightline's 30-second default. |
 | `hidden_tabs` | `[]` | Hide any of `live`, `clips`, `recordings`, and `reviews`. At least one tab always stays visible. When `live` is hidden, the card starts on `default_tab` (or the first visible tab), and Back buttons and reaching LIVE on the timeline return to the last visible tab instead of Live. Reviews and Clips then rest on their newest item, loaded paused with the timeline on it, instead of a live stream (Multiview keeps its live grid). |
-| `stream_type` | `webrtc` | `webrtc` or `hls`. |
+| `stream_type` | `webrtc` | `webrtc`, `mse` or `hls`. |
 | `aspect_ratio` | `auto` | Automatic, preset, or custom `W:H` player ratio. |
 | `stream_height` | unset | Explicit player height in `vh`; overrides aspect-ratio height. |
 | `stream_resizable` | `false` | Allow drag-resizing of the live view. |
+| `live_fill_width` | `true` | Make the live video span the full width of the player without cropping. When the player would be shorter than the picture at full width (fixed `stream_height`, drag-resized, mismatched `aspect_ratio`), the card grows taller instead of showing black side bars. A taller `stream_height` is kept. Fullscreen and the editor preview are unaffected. `false` restores the configured height. |
+| `live_zoom` | `true` | Zoom the single-camera live view: pinch or double-tap on touch screens, trackpad pinch or Ctrl+scroll on desktop, drag to pan while zoomed. Tap the `N× ✕` pill to reset. |
 | `theme` | `dark` | `dark`, `light`, or `auto`. |
 | `accent_color` | unset | Custom accent color. |
 | `bg_color` | unset | Custom card/glass tint. |
