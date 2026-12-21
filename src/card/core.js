@@ -177,7 +177,7 @@ _showHomeMedia(tab=this._galleryMode) {
     const opts={autoplay:false, home:true};
     if(tab==='clips') return this._showClip(item, opts);
     const eventId=item?.data?.detections?.[0];
-    return eventId ? this._showClipById(eventId, opts) : null;
+    return eventId ? this._showClipById(eventId, {...opts, reviewId:item.id}) : null;
   },
 
 _focusTimelineOnLatestMedia(tab=this._galleryMode) {

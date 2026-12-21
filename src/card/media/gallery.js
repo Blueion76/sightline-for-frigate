@@ -52,7 +52,29 @@ _renderGallery(force=false) {
     const countEl=head?.querySelector('.media-gallery-count'); if(countEl) countEl.textContent=String(count);
     const filterBtn=head?.querySelector('#media-filter-btn'); if(filterBtn) filterBtn.classList.toggle('active',activeFilters);
     if(grid) grid.innerHTML=content;
+    this._syncMediaRowSelection();
     this._renderMediaFilter(force);
+  },
+
+_syncMediaRowSelection() {
+    const grid = this._$('#media-gallery')?.querySelector('.media-gallery-grid');
+    if (!grid) return;
+
+    const { id, reviewId } = this._playing ?? {};
+    let current = null;
+    if (id != null && this._galleryMode === 'clips') {
+      current = grid.querySelector(`[data-ev="${CSS.escape(String(id))}"]`);
+    } else if (id != null && this._galleryMode === 'reviews') {
+      // Preserve the exact review when more than one row opens the same clip.
+      current = reviewId == null
+        ? grid.querySelector(`[data-review-open="${CSS.escape(String(id))}"]`)
+        : grid.querySelector(`[data-review-id="${CSS.escape(String(reviewId))}"]`);
+    }
+
+    const previous = grid.querySelector('[aria-current="true"]');
+    if (previous === current) return;
+    previous?.removeAttribute('aria-current');
+    current?.setAttribute('aria-current', 'true');
   },
 
 _mediaCameraDisplay(camera) {

@@ -3514,6 +3514,14 @@ ${STYLES}
 }
 .card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) > [data-grid-filler]{display:none;}
 
+/* Keep the item in the viewer distinct from temporary row hover. */
+.card .media-gallery-grid :is(.ec,.rev)[aria-current="true"],
+.card.theme-light .media-gallery-grid :is(.ec,.rev)[aria-current="true"],
+.card.surface-override .media-gallery-grid :is(.ec,.rev)[aria-current="true"]{
+  background:color-mix(in srgb,var(--c-acc) 14%,var(--c-bg-panel)) !important;
+  border:1px solid var(--c-acc) !important;
+}
+
 `;
 
 // ── src/utils/apply-method-groups.js ──
@@ -3919,7 +3927,7 @@ _showHomeMedia(tab=this._galleryMode) {
     const opts={autoplay:false, home:true};
     if(tab==='clips') return this._showClip(item, opts);
     const eventId=item?.data?.detections?.[0];
-    return eventId ? this._showClipById(eventId, opts) : null;
+    return eventId ? this._showClipById(eventId, {...opts, reviewId:item.id}) : null;
   },
 
 _focusTimelineOnLatestMedia(tab=this._galleryMode) {
@@ -5031,6 +5039,7 @@ _toggleLiveAudio() {
   },
 
 _renderStreamCtrl() {
+    this._syncMediaRowSelection();
     if (this._cameraIsOffline() && !this._playing) {
       this._setStatusOverlay('offline','Camera is offline','Live video is unavailable right now. Your recorded events can still be viewed.',{retry:true});
     }
@@ -7113,7 +7122,8 @@ _click(e) {
     const dl = e.target.closest('[data-dl]'); if (dl) { e.stopPropagation(); return this._download(dl.dataset.dl,dl.dataset.dlFile); }
     const fav = e.target.closest('[data-fav]'); if (fav) { e.stopPropagation(); return this._toggleFav(fav.dataset.fav); }
     const revMark = e.target.closest('[data-mark]'); if (revMark) { const rv=revMark.closest('[data-review-id]'); e.stopPropagation(); if(rv) return this._markReviewed(rv.dataset.reviewId); }
-    const revOpen = e.target.closest('[data-review-open]'); if (revOpen) return this._showClipById(revOpen.dataset.reviewOpen);
+    const review = e.target.closest('[data-review-open]');
+    if (review) return this._showClipById(review.dataset.reviewOpen, {reviewId:review.dataset.reviewId});
     const pill = e.target.closest('[data-tab]'); if (pill) return this._setTab(pill.dataset.tab);
     const timelinePreview = e.target.closest('.t-preview[data-event-id]');
     if (timelinePreview) return this._activateTimelineEvent(timelinePreview.dataset.eventId);
@@ -7320,7 +7330,29 @@ _renderGallery(force=false) {
     const countEl=head?.querySelector('.media-gallery-count'); if(countEl) countEl.textContent=String(count);
     const filterBtn=head?.querySelector('#media-filter-btn'); if(filterBtn) filterBtn.classList.toggle('active',activeFilters);
     if(grid) grid.innerHTML=content;
+    this._syncMediaRowSelection();
     this._renderMediaFilter(force);
+  },
+
+_syncMediaRowSelection() {
+    const grid = this._$('#media-gallery')?.querySelector('.media-gallery-grid');
+    if (!grid) return;
+
+    const { id, reviewId } = this._playing ?? {};
+    let current = null;
+    if (id != null && this._galleryMode === 'clips') {
+      current = grid.querySelector(`[data-ev="${CSS.escape(String(id))}"]`);
+    } else if (id != null && this._galleryMode === 'reviews') {
+      // Preserve the exact review when more than one row opens the same clip.
+      current = reviewId == null
+        ? grid.querySelector(`[data-review-open="${CSS.escape(String(id))}"]`)
+        : grid.querySelector(`[data-review-id="${CSS.escape(String(reviewId))}"]`);
+    }
+
+    const previous = grid.querySelector('[aria-current="true"]');
+    if (previous === current) return;
+    previous?.removeAttribute('aria-current');
+    current?.setAttribute('aria-current', 'true');
   },
 
 _mediaCameraDisplay(camera) {
@@ -7802,7 +7834,7 @@ async _showClip(ev, opts={}) {
     // the media-source content ID through Home Assistant. Use the same route
     // here so iOS does not depend on the progressive /clip.mp4 proxy.
     this._enter();
-    this._playing={id:ev.id};
+    this._playing={id:ev.id, reviewId:opts.reviewId};
     this._renderStreamCtrl();
     const viewer=this.shadowRoot.querySelector('#viewer');
     viewer.innerHTML='<div class="ld">Loading…</div>';
@@ -7839,7 +7871,7 @@ async _showClipById(id, opts={}) {
     this._playingRecordings=[];
     this._playingInpointOffset=0;
     this._enter();
-    this._playing={id};
+    this._playing={id, reviewId:opts.reviewId};
     this._renderStreamCtrl();
     const viewer=this.shadowRoot.querySelector('#viewer');
     viewer.innerHTML='<div class="ld">Loading…</div>';
@@ -7860,7 +7892,8 @@ async _showClipById(id, opts={}) {
   },
 
 async _showSnapshot(ev) {
-    this._enter(); this._playing={id:ev.id};
+    this._playing={id:ev.id};
+    this._enter();
     const v=this.shadowRoot.querySelector('#viewer');
     v.innerHTML='<div class="ld">Loading…</div>';
     const token = ++this._playSeq;

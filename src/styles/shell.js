@@ -2038,4 +2038,12 @@ ${STYLES}
 }
 .card.grid-mode.grid-stacked #cam-grid:not(:is(:fullscreen,:-webkit-full-screen)) > [data-grid-filler]{display:none;}
 
+/* Keep the item in the viewer distinct from temporary row hover. */
+.card .media-gallery-grid :is(.ec,.rev)[aria-current="true"],
+.card.theme-light .media-gallery-grid :is(.ec,.rev)[aria-current="true"],
+.card.surface-override .media-gallery-grid :is(.ec,.rev)[aria-current="true"]{
+  background:color-mix(in srgb,var(--c-acc) 14%,var(--c-bg-panel)) !important;
+  border:1px solid var(--c-acc) !important;
+}
+
 `;

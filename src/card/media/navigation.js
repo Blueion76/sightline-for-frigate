@@ -44,7 +44,8 @@ _click(e) {
     const dl = e.target.closest('[data-dl]'); if (dl) { e.stopPropagation(); return this._download(dl.dataset.dl,dl.dataset.dlFile); }
     const fav = e.target.closest('[data-fav]'); if (fav) { e.stopPropagation(); return this._toggleFav(fav.dataset.fav); }
     const revMark = e.target.closest('[data-mark]'); if (revMark) { const rv=revMark.closest('[data-review-id]'); e.stopPropagation(); if(rv) return this._markReviewed(rv.dataset.reviewId); }
-    const revOpen = e.target.closest('[data-review-open]'); if (revOpen) return this._showClipById(revOpen.dataset.reviewOpen);
+    const review = e.target.closest('[data-review-open]');
+    if (review) return this._showClipById(review.dataset.reviewOpen, {reviewId:review.dataset.reviewId});
     const pill = e.target.closest('[data-tab]'); if (pill) return this._setTab(pill.dataset.tab);
     const timelinePreview = e.target.closest('.t-preview[data-event-id]');
     if (timelinePreview) return this._activateTimelineEvent(timelinePreview.dataset.eventId);
