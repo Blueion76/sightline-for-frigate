@@ -232,7 +232,7 @@ async _showClip(ev, opts={}) {
     // the media-source content ID through Home Assistant. Use the same route
     // here so iOS does not depend on the progressive /clip.mp4 proxy.
     this._enter();
-    this._playing={id:ev.id};
+    this._playing={id:ev.id, reviewId:opts.reviewId};
     this._renderStreamCtrl();
     const viewer=this.shadowRoot.querySelector('#viewer');
     viewer.innerHTML='<div class="ld">Loading…</div>';
@@ -269,7 +269,7 @@ async _showClipById(id, opts={}) {
     this._playingRecordings=[];
     this._playingInpointOffset=0;
     this._enter();
-    this._playing={id};
+    this._playing={id, reviewId:opts.reviewId};
     this._renderStreamCtrl();
     const viewer=this.shadowRoot.querySelector('#viewer');
     viewer.innerHTML='<div class="ld">Loading…</div>';
@@ -290,7 +290,8 @@ async _showClipById(id, opts={}) {
   },
 
 async _showSnapshot(ev) {
-    this._enter(); this._playing={id:ev.id};
+    this._playing={id:ev.id};
+    this._enter();
     const v=this.shadowRoot.querySelector('#viewer');
     v.innerHTML='<div class="ld">Loading…</div>';
     const token = ++this._playSeq;

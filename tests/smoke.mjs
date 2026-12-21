@@ -130,7 +130,7 @@ assert.equal(latest._timelineFocusTs, 3000, 'home item focuses the newest review
 assert.equal(latest._timelineFollowingLive, false, 'home item leaves LIVE-follow mode');
 assert.equal(latest._winEnd - latest._winStart, 600, 'home item keeps the zoom span');
 assert.equal(latest._winStart, 2700);
-assert.deepEqual(JSON.parse(JSON.stringify(opened.pop())), ['review','e3',{autoplay:false,home:true}], 'newest review opens paused as the home item');
+assert.deepEqual(JSON.parse(JSON.stringify(opened.pop())), ['review','e3',{autoplay:false,home:true,reviewId:'r3'}], 'newest review opens paused as the home item');
 latest._showHomeMedia('clips');
 assert.equal(latest._timelineFocusTs, 2500, 'Clips home item is the newest retained clip');
 assert.equal(latest._timelineSelected, 'c3');

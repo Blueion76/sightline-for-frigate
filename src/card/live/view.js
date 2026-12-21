@@ -159,6 +159,7 @@ _toggleLiveAudio() {
   },
 
 _renderStreamCtrl() {
+    this._syncMediaRowSelection();
     if (this._cameraIsOffline() && !this._playing) {
       this._setStatusOverlay('offline','Camera is offline','Live video is unavailable right now. Your recorded events can still be viewed.',{retry:true});
     }
